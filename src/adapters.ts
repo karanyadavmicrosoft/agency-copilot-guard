@@ -46,7 +46,7 @@ export async function runWorker(role: RoleConfig, prompt: string, cwd: string, l
   const tools = role.permission === "read-only" ? ["view", "grep", "glob"] : ["view", "grep", "glob", "edit", "powershell"];
   const args = [
     "--log-dir", logRoot, "copilot", "--prompt", prompt, "--model", role.model,
-    "--silent", "--no-ask-user", "--disable-builtin-mcps",
+    "--silent", "--no-ask-user", "--disable-builtin-mcps", "--disable-mcp-server", "agency-orchestrator",
     "--available-tools", ...tools, "--allow-tool", ...tools,
   ];
   if (role.maxAiCredits !== undefined) args.push("--max-ai-credits", String(role.maxAiCredits));
