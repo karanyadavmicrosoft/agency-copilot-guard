@@ -1,0 +1,95 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { applyCandidate, executeRun, prepareRun } from "../src/orchestrator.js";
+import { runProcess } from "../src/process.js";
+
+describe("orchestration workflow", () => {
+  const roots: string[] = [];
+  const originalPath = process.env.PATH;
+
+  afterEach(async () => {
+    process.env.PATH = originalPath;
+    delete process.env.AGENCY_ORCHESTRATOR_HOME;
+    await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  });
+
+  it("prepares, approves, isolates, verifies, reviews, and applies an Agency Copilot candidate", async () => {
+    const repository = await mkdtemp(join(tmpdir(), "agency-orchestrator-e2e-repo-"));
+    const state = await mkdtemp(join(tmpdir(), "agency-orchestrator-e2e-state-"));
+    const bin = await mkdtemp(join(tmpdir(), "agency-orchestrator-e2e-bin-"));
+    roots.push(repository, state, bin);
+    process.env.AGENCY_ORCHESTRATOR_HOME = state;
+
+    const fakeAgency = join(bin, "fake-agency.mjs");
+    await writeFile(fakeAgency, `
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const value = (flag) => args[args.indexOf(flag) + 1];
+const prompt = value("--prompt") ?? "";
+const logRoot = value("--log-dir");
+if (logRoot) {
+  const session = join(logRoot, "session_fake");
+  mkdirSync(session, { recursive: true });
+  writeFileSync(join(session, "events.jsonl"), JSON.stringify({
+    type: "session.shutdown",
+    data: { totalNanoAiu: 10, totalPremiumRequests: 0, totalApiDurationMs: 5,
+      tokenDetails: { input: { tokenCount: 5 }, output: { tokenCount: 2 } } }
+  }) + "\\n");
+}
+if (prompt.includes("Implement the specification")) {
+  writeFileSync(join(process.cwd(), "value.txt"), "new\\n");
+  console.log("implemented");
+} else if (prompt.includes("Review the staged implementation")) {
+  console.log(JSON.stringify({ verdict: "pass", summary: "matches specification", findings: [] }));
+} else {
+  console.log("value.txt controls the fixture behavior");
+}
+`, "utf8");
+
+    if (process.platform === "win32") {
+      await writeFile(join(bin, "agency.cmd"), `@ECHO OFF\r\n"${process.execPath}" "${fakeAgency}" %*\r\n`, "utf8");
+    } else {
+      const launcher = join(bin, "agency");
+      await writeFile(launcher, `#!/bin/sh\nexec "${process.execPath}" "${fakeAgency}" "$@"\n`, "utf8");
+      await chmod(launcher, 0o755);
+    }
+    process.env.PATH = `${bin}${delimiter}${originalPath ?? ""}`;
+
+    await runProcess({ executable: "git", args: ["init", "-b", "main"], cwd: repository, timeoutMs: 10_000 });
+    await runProcess({ executable: "git", args: ["config", "user.email", "test@example.invalid"], cwd: repository, timeoutMs: 10_000 });
+    await runProcess({ executable: "git", args: ["config", "user.name", "Test"], cwd: repository, timeoutMs: 10_000 });
+    await writeFile(join(repository, "value.txt"), "old\n");
+    await writeFile(join(repository, "check.mjs"), `import { readFileSync } from "node:fs";\nif (readFileSync("value.txt", "utf8").trim() !== "new") process.exit(1);\n`);
+    await runProcess({ executable: "git", args: ["add", "."], cwd: repository, timeoutMs: 10_000 });
+    await runProcess({ executable: "git", args: ["commit", "-m", "fixture"], cwd: repository, timeoutMs: 10_000 });
+
+    const prepared = await prepareRun({
+      repositoryPath: repository,
+      risk: "routine",
+      spec: {
+        objective: "Change value.txt from old to new",
+        files: ["value.txt"],
+        interfaces: [],
+        constraints: ["Do not modify check.mjs"],
+        verification: ["node check.mjs"],
+      },
+    });
+    const completed = await executeRun(prepared.record.id, prepared.approvalPhrase);
+
+    expect(completed.status).toBe("completed");
+    expect(completed.candidates).toHaveLength(1);
+    expect(completed.candidates[0]?.worker).toMatchObject({ status: "complete", engine: "copilot" });
+    expect(completed.candidates[0]?.worker.command).toContain("--disable-mcp-server");
+    expect(completed.candidates[0]?.verification[0]?.passed).toBe(true);
+    expect(completed.candidates[0]?.review?.verdict).toBe("pass");
+    expect(completed.candidates[0]?.worker.usage?.totalNanoAiu).toBe(10);
+    expect((await readFile(join(repository, "value.txt"), "utf8")).trim()).toBe("old");
+
+    const applied = await applyCandidate(prepared.record.id, "primary", prepared.approvalPhrase);
+    expect(applied.status).toBe("applied");
+    expect((await readFile(join(repository, "value.txt"), "utf8")).trim()).toBe("new");
+  });
+});
