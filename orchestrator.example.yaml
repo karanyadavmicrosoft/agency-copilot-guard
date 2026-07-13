@@ -1,0 +1,13 @@
+version: 1
+mode: manual
+copilotMaxAiCredits: 30
+
+roles:
+  architect: { model: claude-opus-4.5, permission: read-only }
+  explore: { model: gpt-5-mini, permission: read-only, timeoutSeconds: 300, maxAiCredits: 30 }
+  implement: { model: gpt-5.2-codex, permission: workspace-write, timeoutSeconds: 900, maxAiCredits: 30 }
+  implementAlt: { model: gemini-3-pro-preview, permission: workspace-write, timeoutSeconds: 900, maxAiCredits: 30 }
+  advisor: { model: claude-opus-4.5, permission: read-only, timeoutSeconds: 300, maxAiCredits: 30 }
+  review: { model: claude-sonnet-4.5, permission: read-only, timeoutSeconds: 300, maxAiCredits: 30 }
+
+verification: []
