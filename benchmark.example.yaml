@@ -1,0 +1,14 @@
+version: 1
+repositoryPath: C:/path/to/repository
+maxAiCreditsPerSession: 30
+
+tasks:
+  - name: documented-task-name
+    objective: Describe one real change with an objective acceptance condition
+    files: [src/example.ts]
+    interfaces: []
+    constraints: [Do not modify unrelated files]
+    acceptance:
+      - npm test -- --runInBand
+    postCompletionChecks:
+      - npm run test:hidden-regression

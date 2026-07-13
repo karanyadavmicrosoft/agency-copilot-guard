@@ -21,4 +21,17 @@ describe("runProcess", () => {
     });
     expect(result.timedOut).toBe(true);
   });
+
+  it("terminates an active process when cancellation is requested", async () => {
+    const started = Date.now();
+    const result = await runProcess({
+      executable: process.execPath,
+      args: ["-e", "setInterval(() => {}, 1000)"],
+      cwd: process.cwd(),
+      timeoutMs: 5_000,
+      shouldCancel: async () => Date.now() - started > 100,
+    });
+    expect(result.cancelled).toBe(true);
+    expect(result.timedOut).toBe(false);
+  });
 });

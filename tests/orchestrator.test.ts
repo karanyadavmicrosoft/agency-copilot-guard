@@ -81,15 +81,49 @@ if (prompt.includes("Implement the specification")) {
 
     expect(completed.status).toBe("completed");
     expect(completed.candidates).toHaveLength(1);
+    expect(completed.candidates[0]?.id).toBe("primary");
     expect(completed.candidates[0]?.worker).toMatchObject({ status: "complete", engine: "copilot" });
     expect(completed.candidates[0]?.worker.command).toContain("--disable-mcp-server");
     expect(completed.candidates[0]?.verification[0]?.passed).toBe(true);
-    expect(completed.candidates[0]?.review?.verdict).toBe("pass");
+    expect(completed.candidates[0]?.reviewRequired).toBe(false);
+    expect(completed.candidates[0]?.review).toBeUndefined();
+    expect(completed.evidence).toBeUndefined();
+    expect(completed.escalationCount).toBe(0);
     expect(completed.candidates[0]?.worker.usage?.totalNanoAiu).toBe(10);
     expect((await readFile(join(repository, "value.txt"), "utf8")).trim()).toBe("old");
 
     const applied = await applyCandidate(prepared.record.id, "primary", prepared.approvalPhrase);
     expect(applied.status).toBe("applied");
     expect((await readFile(join(repository, "value.txt"), "utf8")).trim()).toBe("new");
+  });
+
+  it("executes exact approved repository operations without a model and blocks destructive flags", async () => {
+    const repository = await mkdtemp(join(tmpdir(), "agency-orchestrator-operation-repo-"));
+    const state = await mkdtemp(join(tmpdir(), "agency-orchestrator-operation-state-"));
+    roots.push(repository, state);
+    process.env.AGENCY_ORCHESTRATOR_HOME = state;
+    await runProcess({ executable: "git", args: ["init", "-b", "main"], cwd: repository, timeoutMs: 10_000 });
+    await runProcess({ executable: "git", args: ["config", "user.email", "test@example.invalid"], cwd: repository, timeoutMs: 10_000 });
+    await runProcess({ executable: "git", args: ["config", "user.name", "Test"], cwd: repository, timeoutMs: 10_000 });
+    await writeFile(join(repository, "README.md"), "fixture\n");
+    await runProcess({ executable: "git", args: ["add", "."], cwd: repository, timeoutMs: 10_000 });
+    await runProcess({ executable: "git", args: ["commit", "-m", "fixture"], cwd: repository, timeoutMs: 10_000 });
+
+    const prepared = await prepareRun({
+      repositoryPath: repository,
+      spec: { objective: "Run git status", files: [], interfaces: [], constraints: [], operations: ["git status --short"], verification: ["git status --short"] },
+    });
+    const completed = await executeRun(prepared.record.id, prepared.approvalPhrase);
+    expect(completed).toMatchObject({ status: "completed", escalationCount: 0, retryCount: 0 });
+    expect(completed.operationResults).toHaveLength(1);
+    expect(completed.candidates).toHaveLength(0);
+
+    const destructive = await prepareRun({
+      repositoryPath: repository,
+      spec: { objective: "Force push", files: [], interfaces: [], constraints: [], operations: ["git push --force"], verification: ["git status --short"] },
+    });
+    const blocked = await executeRun(destructive.record.id, destructive.approvalPhrase);
+    expect(blocked.status).toBe("failed");
+    expect(blocked.error).toContain("forbidden argument");
   });
 });

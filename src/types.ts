@@ -1,8 +1,11 @@
-export const ROLE_NAMES = ["architect", "explore", "implement", "implementAlt", "advisor", "review"] as const;
+export const ROLE_NAMES = ["architect", "explore", "mechanical", "implement", "repair", "implementAlt", "advisor", "review"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 export type Engine = "copilot";
 export type Permission = "read-only" | "workspace-write";
-export type Risk = "routine" | "high" | "critical";
+export const PRESET_NAMES = ["economy", "balanced", "assurance", "critical", "manual"] as const;
+export type PresetName = (typeof PRESET_NAMES)[number];
+export type Risk = "tiny" | "routine" | "high" | "critical";
+export type TaskCategory = "operation" | "mechanical" | "implementation" | "architecture";
 
 export interface RoleConfig {
   model: string;
@@ -14,9 +17,23 @@ export interface RoleConfig {
 export interface OrchestratorConfig {
   version: 1;
   mode: "policy" | "manual";
+  preset: PresetName;
   copilotMaxAiCredits?: number | undefined;
   roles: Record<RoleName, RoleConfig>;
   verification: string[];
+  adaptive: {
+    maxRepairAttempts: number;
+    reviewChangedFiles: number;
+    reviewChangedLines: number;
+    approvalTtlMinutes: number;
+    lockStaleMinutes: number;
+  };
+  security: {
+    verificationTimeoutSeconds: number;
+    allowedVerificationExecutables: string[];
+    allowedOperationPrefixes: string[];
+    forbiddenOperationArguments: string[];
+  };
 }
 
 export interface Capability {
@@ -29,21 +46,38 @@ export interface Capability {
 }
 
 export interface RouteStep {
-  role: RoleName;
-  model: string;
+  role: RoleName | "operation";
+  executor: "agency-copilot" | "deterministic";
+  model?: string | undefined;
   permission: Permission;
   purpose: string;
+  condition: "always" | "if-needed" | "on-failure";
 }
 
 export interface RoutePlan {
   risk: Risk;
+  preset: PresetName;
+  classification: TaskClassification;
   requiresApproval: boolean;
   raceImplementations: boolean;
+  reviewPolicy: "never" | "conditional" | "always";
+  runExplore: boolean;
+  runAdvisor: boolean;
+  maxRepairAttempts: number;
   steps: RouteStep[];
   verification: string[];
 }
 
+export interface TaskClassification {
+  risk: Risk;
+  category: TaskCategory;
+  score: number;
+  signals: string[];
+  source: "deterministic" | "user-override";
+}
+
 export interface WorkerUsage {
+  aiCredits?: number | undefined;
   inputTokens?: number | undefined;
   outputTokens?: number | undefined;
   cacheReadTokens?: number | undefined;
@@ -55,7 +89,7 @@ export interface WorkerUsage {
 }
 
 export interface WorkerResult {
-  status: "complete" | "failed" | "timeout" | "unavailable";
+  status: "complete" | "failed" | "timeout" | "cancelled" | "unavailable";
   engine: "copilot";
   model: string;
   exitCode: number | null;
@@ -71,6 +105,7 @@ export interface TaskSpec {
   interfaces: string[];
   constraints: string[];
   verification: string[];
+  operations?: string[] | undefined;
 }
 
 export interface VerificationResult {
@@ -90,13 +125,23 @@ export interface ReviewVerdict {
 
 export interface CandidateRecord {
   id: string;
-  role: "implement" | "implementAlt";
+  role: "mechanical" | "implement" | "implementAlt";
   patchPath: string;
   patchSummary: string;
+  patchMetrics: PatchMetrics;
   worker: WorkerResult;
   verification: VerificationResult[];
+  reviewRequired: boolean;
+  escalationReasons: string[];
+  repairWorkers: WorkerResult[];
   reviewWorker?: WorkerResult | undefined;
   review?: ReviewVerdict | undefined;
+}
+
+export interface PatchMetrics {
+  filesChanged: number;
+  linesAdded: number;
+  linesDeleted: number;
 }
 
 export interface RunRecord {
@@ -106,13 +151,21 @@ export interface RunRecord {
   status: "prepared" | "executing" | "completed" | "failed" | "applied";
   repository: RepositoryStateSnapshot;
   risk: Risk;
+  preset: PresetName;
+  classification: TaskClassification;
   spec: TaskSpec;
   config: OrchestratorConfig;
   plan: RoutePlan;
   approvalHash: string;
   evidence?: WorkerResult | undefined;
   advice?: WorkerResult | undefined;
+  operationResults?: VerificationResult[] | undefined;
+  operationVerification?: VerificationResult[] | undefined;
   candidates: CandidateRecord[];
+  escalationCount: number;
+  retryCount: number;
+  approvalExpiresAt: string;
+  cancelRequestedAt?: string | undefined;
   selectedCandidateId?: string | undefined;
   error?: string | undefined;
 }

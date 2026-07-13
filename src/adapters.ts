@@ -26,6 +26,7 @@ async function readCopilotUsage(logRoot: string): Promise<WorkerUsage | undefine
         if (event.type !== "session.shutdown" || !event.data) continue;
         const tokenDetails = event.data.tokenDetails as Record<string, { tokenCount?: number }> | undefined;
         return {
+          aiCredits: event.data.totalAiCredits as number | undefined,
           inputTokens: tokenDetails?.input?.tokenCount,
           outputTokens: tokenDetails?.output?.tokenCount,
           cacheReadTokens: tokenDetails?.cache_read?.tokenCount,
@@ -42,7 +43,13 @@ async function readCopilotUsage(logRoot: string): Promise<WorkerUsage | undefine
   return undefined;
 }
 
-export async function runWorker(role: RoleConfig, prompt: string, cwd: string, logRoot: string): Promise<WorkerResult> {
+export async function runWorker(
+  role: RoleConfig,
+  prompt: string,
+  cwd: string,
+  logRoot: string,
+  shouldCancel?: () => Promise<boolean>,
+): Promise<WorkerResult> {
   const tools = role.permission === "read-only" ? ["view", "grep", "glob"] : ["view", "grep", "glob", "edit", "powershell"];
   const args = [
     "--log-dir", logRoot, "copilot", "--prompt", prompt, "--model", role.model,
@@ -51,9 +58,9 @@ export async function runWorker(role: RoleConfig, prompt: string, cwd: string, l
   ];
   if (role.maxAiCredits !== undefined) args.push("--max-ai-credits", String(role.maxAiCredits));
   try {
-    const result = await runProcess({ executable: "agency", args, cwd, timeoutMs: (role.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000 });
+    const result = await runProcess({ executable: "agency", args, cwd, timeoutMs: (role.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000, shouldCancel });
     return {
-      status: result.timedOut ? "timeout" : result.exitCode === 0 ? "complete" : "failed", engine: "copilot", model: role.model,
+      status: result.cancelled ? "cancelled" : result.timedOut ? "timeout" : result.exitCode === 0 ? "complete" : "failed", engine: "copilot", model: role.model,
       exitCode: result.exitCode, output: result.stdout.trim(), stderr: result.stderr.trim(),
       usage: { ...(await readCopilotUsage(logRoot)), durationMs: result.durationMs }, command: ["agency", ...args],
     };

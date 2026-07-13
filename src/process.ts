@@ -9,6 +9,7 @@ export interface ProcessRequest {
   stdin?: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
+  shouldCancel?: (() => Promise<boolean>) | undefined;
 }
 
 export interface ProcessResult {
@@ -16,6 +17,7 @@ export interface ProcessResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  cancelled: boolean;
   durationMs: number;
 }
 
@@ -37,6 +39,7 @@ export async function runProcess(request: ProcessRequest): Promise<ProcessResult
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let cancelled = false;
     let settled = false;
 
     child.stdout!.on("data", (chunk: Buffer) => { stdout = appendBounded(stdout, chunk); });
@@ -45,13 +48,15 @@ export async function runProcess(request: ProcessRequest): Promise<ProcessResult
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearInterval(cancellationPoll);
       reject(error);
     });
     child.on("close", (exitCode) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ exitCode, stdout, stderr, timedOut, durationMs: Date.now() - startedAt });
+      clearInterval(cancellationPoll);
+      resolve({ exitCode, stdout, stderr, timedOut, cancelled, durationMs: Date.now() - startedAt });
     });
 
     const timer = setTimeout(() => {
@@ -62,6 +67,20 @@ export async function runProcess(request: ProcessRequest): Promise<ProcessResult
         child.kill("SIGTERM");
       }
     }, request.timeoutMs);
+
+    const cancellationPoll = setInterval(() => {
+      if (!request.shouldCancel || settled || cancelled) return;
+      void request.shouldCancel().then((requested) => {
+        if (!requested || settled) return;
+        cancelled = true;
+        if (process.platform === "win32" && child.pid) {
+          spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+        } else {
+          child.kill("SIGTERM");
+        }
+      }).catch(() => undefined);
+    }, 500);
+    cancellationPoll.unref();
 
     if (request.stdin !== undefined) child.stdin!.end(request.stdin);
     else child.stdin!.end();

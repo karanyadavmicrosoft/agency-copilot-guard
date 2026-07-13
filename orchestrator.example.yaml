@@ -1,13 +1,28 @@
 version: 1
 mode: manual
+preset: balanced
 copilotMaxAiCredits: 30
 
 roles:
   architect: { model: claude-opus-4.5, permission: read-only }
   explore: { model: gpt-5-mini, permission: read-only, timeoutSeconds: 300, maxAiCredits: 30 }
   implement: { model: gpt-5.2-codex, permission: workspace-write, timeoutSeconds: 900, maxAiCredits: 30 }
+  repair: { model: gpt-5.2-codex, permission: workspace-write, timeoutSeconds: 600, maxAiCredits: 30 }
   implementAlt: { model: gemini-3-pro-preview, permission: workspace-write, timeoutSeconds: 900, maxAiCredits: 30 }
   advisor: { model: claude-opus-4.5, permission: read-only, timeoutSeconds: 300, maxAiCredits: 30 }
   review: { model: claude-sonnet-4.5, permission: read-only, timeoutSeconds: 300, maxAiCredits: 30 }
 
 verification: []
+
+adaptive:
+  maxRepairAttempts: 1
+  reviewChangedFiles: 4
+  reviewChangedLines: 200
+  approvalTtlMinutes: 30
+  lockStaleMinutes: 60
+
+security:
+  verificationTimeoutSeconds: 600
+  allowedVerificationExecutables: [npm, npx, pnpm, yarn, node, git, dotnet, cargo, go, pytest, python, mvn, gradle, gradlew, gradlew.bat]
+  allowedOperationPrefixes: [git status, git push, git pull --ff-only, git fetch, git branch, git tag, git log, git diff, npm test, npm run, pnpm test, pnpm run, yarn test, yarn run]
+  forbiddenOperationArguments: [--force, --force-with-lease, --delete, reset --hard, clean -f, branch -D]

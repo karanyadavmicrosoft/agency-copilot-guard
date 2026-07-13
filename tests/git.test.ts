@@ -34,6 +34,7 @@ describe("Git isolation", () => {
     const captured = await capturePatch(worktree, patchPath);
 
     expect(captured.patch).toContain("new.txt");
+    expect(captured.metrics).toEqual({ filesChanged: 2, linesAdded: 2, linesDeleted: 1 });
     expect(await readFile(join(root, "existing.txt"), "utf8")).toBe("before\n");
     await removeWorktree(root, worktree);
     roots.pop();

@@ -27,15 +27,18 @@ describe("MCP server", () => {
 
     const tools = await client.listTools();
     expect(tools.tools.map((tool) => tool.name)).toEqual([
-      "capabilities", "plan_route", "prepare_run", "execute_run", "inspect_run", "get_candidate_patch", "apply_candidate",
+      "capabilities", "plan_route", "prepare_run", "execute_run", "inspect_run", "cancel_run", "resume_run", "get_candidate_patch", "apply_candidate",
     ]);
 
-    const result = await client.callTool({ name: "plan_route", arguments: { risk: "routine" } });
+    const result = await client.callTool({
+      name: "plan_route",
+      arguments: { objective: "Fix a typo in README", files: ["README.md"], verification: ["git diff --check"] },
+    });
     const content = result.content as Array<{ type: string; text?: string }>;
     const firstContent = content[0];
     expect(firstContent?.type).toBe("text");
     if (firstContent?.type !== "text" || firstContent.text === undefined) throw new Error("Expected text tool result");
-    expect(JSON.parse(firstContent.text).steps[0].role).toBe("explore");
+    expect(JSON.parse(firstContent.text).steps[0].role).toBe("mechanical");
   });
 
   it("prepares a run and issues an approval phrase over MCP", async () => {
@@ -60,7 +63,6 @@ describe("MCP server", () => {
       name: "prepare_run",
       arguments: {
         repositoryPath: repository,
-        risk: "routine",
         objective: "Add a greeting",
         files: ["README.md"],
         interfaces: [],

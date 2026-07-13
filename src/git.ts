@@ -1,5 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { PatchMetrics } from "./types.js";
 import { runProcess } from "./process.js";
 
 export interface RepositoryState {
@@ -36,14 +37,22 @@ export async function createWorktree(repository: RepositoryState, path: string):
   await git(repository.root, ["worktree", "add", "--detach", path, repository.head], 60_000);
 }
 
-export async function capturePatch(worktree: string, patchPath: string): Promise<{ patch: string; summary: string }> {
+export async function capturePatch(worktree: string, patchPath: string): Promise<{ patch: string; summary: string; metrics: PatchMetrics }> {
   await git(worktree, ["add", "-A"]);
   const patch = await gitRaw(worktree, ["diff", "--cached", "--binary", "HEAD"]);
   const summary = await git(worktree, ["diff", "--cached", "--stat", "HEAD"]);
+  const numstat = await git(worktree, ["diff", "--cached", "--numstat", "HEAD"]);
+  const metrics = numstat.split(/\r?\n/).filter(Boolean).reduce<PatchMetrics>((total, line) => {
+    const [added, deleted] = line.split("\t");
+    total.filesChanged += 1;
+    if (added !== "-") total.linesAdded += Number(added ?? 0);
+    if (deleted !== "-") total.linesDeleted += Number(deleted ?? 0);
+    return total;
+  }, { filesChanged: 0, linesAdded: 0, linesDeleted: 0 });
   await mkdir(dirname(patchPath), { recursive: true });
   const { writeFile } = await import("node:fs/promises");
   await writeFile(patchPath, patch, "utf8");
-  return { patch, summary };
+  return { patch, summary, metrics };
 }
 
 export async function applyPatch(repository: RepositoryState, patchPath: string): Promise<void> {

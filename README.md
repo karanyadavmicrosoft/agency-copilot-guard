@@ -33,6 +33,28 @@ agency copilot --agent cost-orchestrator --model claude-opus-4.5 --max-ai-credit
 
 Configuration precedence is explicit path, repository `.agency/orchestrator.yaml`, user `~/.agency/orchestrator.yaml`, then built-in defaults. Every role controls its Copilot model, permission profile, timeout, and AI-credit cap. `orchestrator.example.yaml` contains all fields.
 
+Model values are open Agency Copilot slugs. You can configure a newer thinking model such as `gpt-5.6` or `claude-opus-4.8` without changing this project; Agency Copilot validates account availability when the session starts. The orchestrator never claims an untested slug is available and never silently substitutes it.
+
+## Presets
+
+```powershell
+node dist/src/index.js preset economy
+node dist/src/index.js preset balanced
+node dist/src/index.js preset assurance
+node dist/src/index.js preset critical
+node dist/src/index.js preset manual
+```
+
+- `economy`: minimum lanes; review only for elevated evidence.
+- `balanced`: one worker for small verified changes, conditional review, bounded repair.
+- `assurance`: exploration and review are mandatory.
+- `critical`: premium advice, competing isolated implementations, and review.
+- `manual`: preserves explicit user approval while applying risk-driven lane selection.
+
+The deterministic classifier uses declared paths, interfaces, objective terms, file count, and verification availability. A user may override the resulting `tiny`, `routine`, `high`, or `critical` risk, and the override is recorded.
+
+Repository operations such as `git status`, `git push`, builds, and tests use zero model calls: the user supplies exact `operations` commands, and the orchestrator executes only configured prefixes while blocking destructive arguments such as force push. One-file documentation, formatting, and rename work uses `mechanical`. Premium architect/advisor models are reserved for design and risk decisions. Failed verification can invoke the `repair` role up to `adaptive.maxRepairAttempts`; review is triggered by policy, missing/failing verification, or configured changed-file/line thresholds.
+
 ## Workflow
 
 1. `prepare_run` requires a clean Git repository and records the exact commit, specification, route, and approval hash. It invokes no model.
@@ -41,7 +63,24 @@ Configuration precedence is explicit path, repository `.agency/orchestrator.yaml
 4. The user reads candidate summaries and exact patches.
 5. `apply_candidate` requires the approval phrase again and refuses stale HEADs, dirty repositories, failed checks, and failed or unparseable reviews.
 
+Approvals expire. Run execution and patch application use atomic locks. `cancel_run` requests cancellation at the next lane boundary; `resume_run` resets a failed run and issues a fresh expiring approval. Verification commands must start with an executable in `security.allowedVerificationExecutables` and have a configured timeout.
+
 Run records and candidate patches live under `~/.agency/orchestrator`, outside target repositories. Agency Copilot accounting records tokens, AIU, premium requests, and per-session AI-credit limits. The system never converts those units into invented dollars.
+
+## Benchmark Against Auto
+
+Create and edit a benchmark manifest:
+
+```powershell
+node dist/src/index.js benchmark-sample benchmark.yaml
+node dist/src/index.js benchmark benchmark.yaml benchmark-result.json
+```
+
+For each task, the runner creates two detached worktrees from the same clean commit. The Auto lane uses `agency copilot --model auto`; the orchestrator lane uses the selected preset. Both receive the same objective, declared scope, constraints, acceptance commands, and per-session credit cap.
+
+Benchmark manifests accept code-change tasks only. Repository and remote operations such as `git push` are intentionally rejected from benchmarking because replaying side effects in two lanes would be unsafe and would not produce a meaningful comparison.
+
+The result records emitted AI credits, nano-AIU, premium requests, input/output/cache tokens, wall time, model-call count, first-attempt acceptance, escalations, retries, patch size, and acceptance output. `defectsAfterCompletion` is the number of failing `postCompletionChecks`; those checks are withheld from both implementation prompts. `humanInterventions` is zero because both benchmark lanes run non-interactively. Missing Agency metrics are omitted rather than estimated. The manifest supplies a finished specification, so the harness measures execution lanes and does not include the interactive architect session that originally wrote the specification; report that cost separately when evaluating total user workflow cost.
 
 ## Development
 
