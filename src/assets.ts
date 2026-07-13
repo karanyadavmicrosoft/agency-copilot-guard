@@ -41,7 +41,7 @@ copilotMaxAiCredits: 30
 
 roles:
   architect:
-    model: claude-opus-4.5
+    model: claude-opus-4.8
     permission: read-only
   explore:
     model: gpt-5-mini
@@ -54,27 +54,27 @@ roles:
     timeoutSeconds: 300
     maxAiCredits: 30
   implement:
-    model: gpt-5.2-codex
+    model: gpt-5.3-codex
     permission: workspace-write
     timeoutSeconds: 900
     maxAiCredits: 30
   repair:
-    model: gpt-5.2-codex
+    model: gpt-5.3-codex
     permission: workspace-write
     timeoutSeconds: 600
     maxAiCredits: 30
   implementAlt:
-    model: gemini-3-pro-preview
+    model: gemini-3.1-pro-preview
     permission: workspace-write
     timeoutSeconds: 900
     maxAiCredits: 30
   advisor:
-    model: claude-opus-4.5
+    model: gpt-5.6-sol
     permission: read-only
     timeoutSeconds: 300
     maxAiCredits: 30
   review:
-    model: claude-sonnet-4.5
+    model: claude-sonnet-4.6
     permission: read-only
     timeoutSeconds: 300
     maxAiCredits: 30
@@ -133,6 +133,8 @@ security:
 export const BENCHMARK_SAMPLE = `version: 1
 repositoryPath: C:/path/to/repository
 maxAiCreditsPerSession: 30
+infrastructureRetries: 2
+repetitions: 1
 
 tasks:
   - name: documented-task-name
@@ -143,5 +145,6 @@ tasks:
     acceptance:
       - npm test -- --runInBand
     postCompletionChecks:
+      - git diff HEAD --check
       - npm run test:hidden-regression
 `;

@@ -1,6 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runWorker } from "./adapters.js";
+import { discoverAvailableModels, validateRouteModels } from "./capabilities.js";
 import { classifyTask } from "./classification.js";
 import { loadConfig } from "./config.js";
 import { applyPatch, candidateWorktreePath, capturePatch, createWorktree, inspectRepository, removeWorktree } from "./git.js";
@@ -51,6 +52,8 @@ export async function prepareRun(input: {
     throw new Error("Operational tasks require exact operations commands; repository and remote side effects are never inferred from prose.");
   }
   const plan = planRoute(config, classification, spec.verification);
+  const availableModels = await discoverAvailableModels(repository.root);
+  validateRouteModels(config, plan, availableModels);
   const identity = createRunIdentity();
   const now = new Date().toISOString();
   const record: RunRecord = {
@@ -136,6 +139,9 @@ async function runCandidate(record: RunRecord, roleName: "mechanical" | "impleme
       `CONTEXT\n${bounded(context)}`,
     ].join("\n\n");
     const worker = await runWorker(record.config.roles[roleName], prompt, worktree, join(candidateDirectory, "worker"), () => isCancellationRequested(record.id));
+    if (worker.status !== "complete") {
+      throw new Error(`${candidateId} worker ${worker.status} using model '${worker.model}': ${worker.stderr || worker.output || `exit code ${worker.exitCode}`}`);
+    }
     const verification = worker.status === "complete" ? await runVerification(record.spec.verification, worktree, verificationOptions(record)) : [];
     const repairWorkers = worker.status === "complete" ? await repairCandidate(record, worktree, verification, candidateDirectory) : [];
     const patchPath = join(candidateDirectory, "candidate.patch");

@@ -25,7 +25,9 @@ async function readCopilotUsage(logRoot: string): Promise<WorkerUsage | undefine
         const event = JSON.parse(line) as { type?: string; data?: Record<string, unknown> };
         if (event.type !== "session.shutdown" || !event.data) continue;
         const tokenDetails = event.data.tokenDetails as Record<string, { tokenCount?: number }> | undefined;
+        const modelMetrics = event.data.modelMetrics as Record<string, unknown> | undefined;
         return {
+          resolvedModel: event.data.currentModel as string | undefined ?? Object.keys(modelMetrics ?? {})[0],
           aiCredits: event.data.totalAiCredits as number | undefined,
           inputTokens: tokenDetails?.input?.tokenCount,
           outputTokens: tokenDetails?.output?.tokenCount,

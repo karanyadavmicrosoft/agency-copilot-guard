@@ -77,6 +77,7 @@ export interface TaskClassification {
 }
 
 export interface WorkerUsage {
+  resolvedModel?: string | undefined;
   aiCredits?: number | undefined;
   inputTokens?: number | undefined;
   outputTokens?: number | undefined;

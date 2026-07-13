@@ -3,9 +3,12 @@ import { dirname, join, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
 import { runWorker } from "./adapters.js";
+import { discoverAvailableModels, validateRouteModels } from "./capabilities.js";
+import { classifyTask } from "./classification.js";
 import { loadConfig } from "./config.js";
 import { capturePatch, createWorktree, inspectRepository, removeWorktree } from "./git.js";
 import { executeRun, prepareRun } from "./orchestrator.js";
+import { planRoute } from "./routing.js";
 import type { TaskSpec, VerificationResult, WorkerUsage } from "./types.js";
 import { runVerification } from "./verification.js";
 
@@ -25,15 +28,19 @@ const manifestSchema = z.object({
   repositoryPath: z.string().min(1),
   configPath: z.string().optional(),
   maxAiCreditsPerSession: z.number().int().min(30),
+  infrastructureRetries: z.number().int().min(0).max(5).default(2),
+  repetitions: z.number().int().min(1).max(10).default(1),
   tasks: z.array(taskSchema).min(1),
 });
 
 export type BenchmarkManifest = z.infer<typeof manifestSchema>;
 
 interface LaneMetrics {
-  status: "accepted" | "rejected" | "failed";
+  status: "accepted" | "rejected" | "failed" | "inconclusive";
   wallClockMs: number;
   firstAttemptAcceptance: boolean;
+  requestedModel: string;
+  resolvedModels: string[];
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
@@ -45,6 +52,7 @@ interface LaneMetrics {
   defectsAfterCompletion: number;
   humanInterventions: number;
   modelCalls: number;
+  infrastructureRetries: number;
   patchApplied: boolean;
   verification: VerificationResult[];
   postCompletionChecks: VerificationResult[];
@@ -104,6 +112,15 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
     roles: Object.fromEntries(Object.entries(config.roles).map(([name, role]) => [name, { ...role, maxAiCredits: manifest.maxAiCreditsPerSession }])),
   };
   await writeFile(benchmarkConfigPath, stringify(benchmarkConfig), "utf8");
+  const availableModels = await discoverAvailableModels(repository.root);
+  for (const task of manifest.tasks) {
+    const spec: TaskSpec = {
+      objective: task.objective, files: task.files, interfaces: task.interfaces,
+      constraints: task.constraints, verification: task.acceptance,
+    };
+    const classification = classifyTask(spec, task.risk);
+    validateRouteModels(config, planRoute(config, classification, spec.verification), availableModels, false);
+  }
   const result: BenchmarkResult = {
     version: 1,
     createdAt: new Date().toISOString(),
@@ -116,11 +133,15 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
       "Defects after completion are failures in postCompletionChecks, which are withheld from both implementation prompts.",
       "Human interventions count is zero because benchmark lanes run non-interactively with ask_user disabled.",
       "The manifest supplies a finished task specification, so this benchmark measures execution lanes and excludes the interactive architect session used to create that specification.",
+      "Transient DNS, authentication-validation, connection, service, and rate-limit failures are retried symmetrically and marked inconclusive if retries are exhausted.",
+      "Lane order alternates by task to reduce first-run and temporal network bias.",
     ],
   };
 
-  for (let index = 0; index < manifest.tasks.length; index += 1) {
-    const task = manifest.tasks[index]!;
+  const scheduledTasks = Array.from({ length: manifest.repetitions }, (_, repetition) =>
+    manifest.tasks.map((task) => ({ ...task, repetition: repetition + 1 }))).flat();
+  for (let index = 0; index < scheduledTasks.length; index += 1) {
+    const task = scheduledTasks[index]!;
     const taskRoot = join(benchmarkRoot, `${String(index + 1).padStart(3, "0")}-${task.name.replace(/[^a-z0-9_-]+/gi, "-")}`);
     const autoWorktree = join(taskRoot, "auto");
     const orchestratorWorktree = join(taskRoot, "orchestrator");
@@ -139,88 +160,82 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
         timeoutMs: config.security.verificationTimeoutSeconds * 1000,
         allowedExecutables: config.security.allowedVerificationExecutables,
       };
+      const postCompletionOptions = { ...verificationOptions, stopOnFailure: false };
 
-      const autoStarted = Date.now();
-      const autoWorker = await runWorker(
-        { model: "auto", permission: "workspace-write", maxAiCredits: manifest.maxAiCreditsPerSession },
-        renderTask(spec), autoWorktree, join(taskRoot, "auto-logs"),
-      );
-      const autoVerification = autoWorker.status === "complete" ? await runVerification(task.acceptance, autoWorktree, verificationOptions) : [];
-      const autoPost = autoWorker.status === "complete" ? await runVerification(task.postCompletionChecks, autoWorktree, verificationOptions) : [];
-      const autoPatch = await capturePatch(autoWorktree, join(taskRoot, "auto.patch"));
-      const autoAccepted = autoWorker.status === "complete" && autoVerification.length > 0 && autoVerification.every((item) => item.passed);
-      const auto: LaneMetrics = {
-        status: autoAccepted ? "accepted" : autoWorker.status === "complete" ? "rejected" : "failed",
-        wallClockMs: Date.now() - autoStarted,
-        firstAttemptAcceptance: autoAccepted,
-        ...totalUsage([autoWorker.usage]),
-        escalations: 0,
-        retries: 0,
-        defectsAfterCompletion: failedCount(autoPost),
-        humanInterventions: 0,
-        modelCalls: 1,
-        patchApplied: true,
-        verification: autoVerification,
-        postCompletionChecks: autoPost,
-        patchMetrics: autoPatch.metrics,
-        ...(autoWorker.status === "complete" ? {} : { error: autoWorker.stderr }),
-      };
-
-      const orchestratorStarted = Date.now();
-      const prepared = await prepareRun({
-        repositoryPath: orchestratorWorktree,
-        ...(task.risk ? { risk: task.risk } : {}),
-        configPath: benchmarkConfigPath,
-        spec,
-      });
-      const completed = await executeRun(prepared.record.id, prepared.approvalPhrase);
-      const candidate = completed.candidates.find((item) => item.id === "primary");
-      let patchApplied = completed.classification.category === "operation";
-      let applyError: string | undefined;
-      if (candidate?.patchPath) {
-        try {
-          const { applyPatch } = await import("./git.js");
-          await applyPatch(completed.repository, candidate.patchPath);
-          patchApplied = true;
-        } catch (error) {
-          applyError = error instanceof Error ? error.message : String(error);
+      const runAuto = async (): Promise<LaneMetrics> => {
+        const started = Date.now();
+        let infrastructureRetries = 0;
+        for (let attempt = 0; attempt <= manifest.infrastructureRetries; attempt += 1) {
+          const worker = await runWorker(
+            { model: "auto", permission: "workspace-write", maxAiCredits: manifest.maxAiCreditsPerSession },
+            renderTask(spec), autoWorktree, join(taskRoot, `auto-logs-${attempt + 1}`),
+          );
+          const error = worker.status === "complete" ? undefined : worker.stderr || worker.output;
+          if (worker.status !== "complete" && isTransientInfrastructureFailure(error) && attempt < manifest.infrastructureRetries) {
+            infrastructureRetries += 1;
+            continue;
+          }
+          const verification = worker.status === "complete" ? await runVerification(task.acceptance, autoWorktree, verificationOptions) : [];
+          const post = worker.status === "complete" ? await runVerification(task.postCompletionChecks, autoWorktree, postCompletionOptions) : [];
+          const patch = await capturePatch(autoWorktree, join(taskRoot, "auto.patch"));
+          const accepted = worker.status === "complete" && verification.length > 0 && verification.every((item) => item.passed)
+            && post.length === task.postCompletionChecks.length && post.every((item) => item.passed);
+          return {
+            status: accepted ? "accepted" : worker.status === "complete" ? "rejected" : isTransientInfrastructureFailure(error) ? "inconclusive" : "failed",
+            wallClockMs: Date.now() - started, firstAttemptAcceptance: accepted && infrastructureRetries === 0,
+            requestedModel: "auto", resolvedModels: worker.usage?.resolvedModel ? [worker.usage.resolvedModel] : [],
+            ...totalUsage([worker.usage]), escalations: 0, retries: 0, defectsAfterCompletion: failedCount(post),
+            humanInterventions: 0, modelCalls: worker.usage ? 1 : 0, infrastructureRetries, patchApplied: true,
+            verification, postCompletionChecks: post, patchMetrics: patch.metrics,
+            ...(worker.status === "complete" || !error ? {} : { error }),
+          };
         }
-      }
-      const orchestratorPost = completed.status === "completed" && patchApplied
-        ? await runVerification(task.postCompletionChecks, orchestratorWorktree, verificationOptions)
-        : [];
-      const usages = [completed.evidence?.usage, completed.advice?.usage];
-      for (const item of completed.candidates) {
-        usages.push(item.worker.usage, item.reviewWorker?.usage, ...item.repairWorkers.map((worker) => worker.usage));
-      }
-      const operationAccepted = completed.classification.category === "operation"
-        && (completed.operationResults?.length ?? 0) > 0
-        && completed.operationResults!.every((item) => item.passed)
-        && (completed.operationVerification?.length ?? 0) > 0
-        && completed.operationVerification!.every((item) => item.passed);
-      const candidateAccepted = !!candidate
-        && candidate.verification.length > 0
-        && candidate.verification.every((item) => item.passed)
-        && (!candidate.reviewRequired || candidate.review?.verdict === "pass");
-      const accepted = completed.status === "completed" && patchApplied && (operationAccepted || candidateAccepted);
-      const modelCalls = usages.filter(Boolean).length;
-      const orchestrator: LaneMetrics = {
-        status: accepted ? "accepted" : completed.status === "completed" ? "rejected" : "failed",
-        wallClockMs: Date.now() - orchestratorStarted,
-        firstAttemptAcceptance: accepted && completed.retryCount === 0,
-        ...totalUsage(usages),
-        escalations: completed.escalationCount,
-        retries: completed.retryCount,
-        defectsAfterCompletion: failedCount(orchestratorPost),
-        humanInterventions: 0,
-        modelCalls,
-        patchApplied,
-        verification: candidate?.verification ?? completed.operationVerification ?? [],
-        postCompletionChecks: orchestratorPost,
-        ...(candidate?.patchMetrics ? { patchMetrics: candidate.patchMetrics } : {}),
-        ...(applyError ? { error: `patch application failed: ${applyError}` } : completed.status === "completed" ? {} : { error: completed.error ?? "run failed" }),
+        throw new Error("Auto retry loop exhausted unexpectedly.");
       };
-      result.tasks.push({ name: task.name, auto, orchestrator });
+
+      const runOrchestrator = async (): Promise<LaneMetrics> => {
+        const started = Date.now();
+        let infrastructureRetries = 0;
+        for (let attempt = 0; attempt <= manifest.infrastructureRetries; attempt += 1) {
+          const prepared = await prepareRun({ repositoryPath: orchestratorWorktree, ...(task.risk ? { risk: task.risk } : {}), configPath: benchmarkConfigPath, spec });
+          const completed = await executeRun(prepared.record.id, prepared.approvalPhrase);
+          if (completed.status === "failed" && isTransientInfrastructureFailure(completed.error) && attempt < manifest.infrastructureRetries) {
+            infrastructureRetries += 1;
+            continue;
+          }
+          const candidate = completed.candidates.find((item) => item.id === "primary");
+          let patchApplied = completed.classification.category === "operation";
+          let applyError: string | undefined;
+          if (candidate?.patchPath) {
+            try { const { applyPatch } = await import("./git.js"); await applyPatch(completed.repository, candidate.patchPath); patchApplied = true; }
+            catch (error) { applyError = error instanceof Error ? error.message : String(error); }
+          }
+          const post = completed.status === "completed" && patchApplied ? await runVerification(task.postCompletionChecks, orchestratorWorktree, postCompletionOptions) : [];
+          const usages = [completed.evidence?.usage, completed.advice?.usage];
+          for (const item of completed.candidates) usages.push(item.worker.usage, item.reviewWorker?.usage, ...item.repairWorkers.map((worker) => worker.usage));
+          const candidateAccepted = !!candidate && candidate.verification.length > 0 && candidate.verification.every((item) => item.passed) && (!candidate.reviewRequired || candidate.review?.verdict === "pass");
+          const accepted = completed.status === "completed" && patchApplied && candidateAccepted
+            && post.length === task.postCompletionChecks.length && post.every((item) => item.passed);
+          const error = applyError ? `patch application failed: ${applyError}` : completed.status === "completed" ? undefined : completed.error ?? "run failed";
+          return {
+            status: accepted ? "accepted" : completed.status === "completed" ? "rejected" : isTransientInfrastructureFailure(error) ? "inconclusive" : "failed",
+            wallClockMs: Date.now() - started, firstAttemptAcceptance: accepted && completed.retryCount === 0 && infrastructureRetries === 0,
+            requestedModel: config.roles.implement.model,
+            resolvedModels: [...new Set(usages.map((usage) => usage?.resolvedModel).filter((model): model is string => Boolean(model)))],
+            ...totalUsage(usages), escalations: completed.escalationCount, retries: completed.retryCount,
+            defectsAfterCompletion: failedCount(post), humanInterventions: 0, modelCalls: usages.filter(Boolean).length,
+            infrastructureRetries, patchApplied, verification: candidate?.verification ?? [], postCompletionChecks: post,
+            ...(candidate?.patchMetrics ? { patchMetrics: candidate.patchMetrics } : {}), ...(error ? { error } : {}),
+          };
+        }
+        throw new Error("Orchestrator retry loop exhausted unexpectedly.");
+      };
+
+      let auto: LaneMetrics;
+      let orchestrator: LaneMetrics;
+      if (index % 2 === 0) { auto = await runAuto(); orchestrator = await runOrchestrator(); }
+      else { orchestrator = await runOrchestrator(); auto = await runAuto(); }
+      result.tasks.push({ name: `${task.name}#${task.repetition}`, auto, orchestrator });
       await writeFile(outputPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");
     } finally {
       await removeWorktree(repository.root, autoWorktree);
@@ -228,4 +243,10 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
     }
   }
   return result;
+}
+
+const TRANSIENT_INFRASTRUCTURE = /ENOTFOUND|dns error|network fetch failed|could not be validated|Failed to get response from the AI model|ECONNRESET|ETIMEDOUT|service unavailable|rate limit/i;
+
+function isTransientInfrastructureFailure(error: string | undefined): boolean {
+  return Boolean(error && TRANSIENT_INFRASTRUCTURE.test(error));
 }

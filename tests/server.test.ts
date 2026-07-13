@@ -14,6 +14,7 @@ describe("MCP server", () => {
   afterEach(async () => {
     await Promise.all(closeables.splice(0).map((item) => item.close()));
     delete process.env.AGENCY_ORCHESTRATOR_HOME;
+    delete process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS;
     await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
   });
 
@@ -42,6 +43,7 @@ describe("MCP server", () => {
   });
 
   it("prepares a run and issues an approval phrase over MCP", async () => {
+    process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS = "claude-opus-4.8,gpt-5-mini,gpt-5.3-codex,gemini-3.1-pro-preview,gpt-5.6-sol,claude-sonnet-4.6";
     const repository = await mkdtemp(join(tmpdir(), "agency-orchestrator-server-repo-"));
     const state = await mkdtemp(join(tmpdir(), "agency-orchestrator-server-state-"));
     roots.push(repository, state);

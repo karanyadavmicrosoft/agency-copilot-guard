@@ -1,8 +1,11 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
+import { parseAvailableModelsFromLogs, validateRouteModels } from "../src/capabilities.js";
+import { classifyTask } from "../src/classification.js";
+import { planRoute } from "../src/routing.js";
 
 describe("model configuration", () => {
   const roots: string[] = [];
@@ -16,5 +19,21 @@ describe("model configuration", () => {
     const config = await loadConfig(root, path);
     expect(config.roles.architect.model).toBe("claude-opus-4.8");
     expect(config.roles.advisor.model).toBe("gpt-5.6");
+  });
+
+  it("rejects an unavailable model before execution", async () => {
+    const config = await loadConfig(process.cwd());
+    const classification = classifyTask({ objective: "Implement feature", files: ["src/a.ts"], interfaces: [], constraints: [], verification: ["npm test"] });
+    const plan = planRoute(config, classification, ["npm test"]);
+    expect(() => validateRouteModels(config, plan, [config.roles.architect.model, "gpt-5-mini"])).toThrow("not available");
+  });
+
+  it("parses model IDs from nested escaped Copilot process logs", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agency-model-log-"));
+    roots.push(root);
+    const nested = join(root, "session_1");
+    await mkdir(nested);
+    await writeFile(join(nested, "process-1.log"), String.raw`fetched models [{\"id\":\"gpt-5.3-codex\"},{\"id\":\"claude-opus-4.8\"}]`);
+    expect(await parseAvailableModelsFromLogs(root)).toEqual(["claude-opus-4.8", "gpt-5.3-codex"]);
   });
 });

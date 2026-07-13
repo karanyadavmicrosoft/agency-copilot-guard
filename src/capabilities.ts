@@ -1,5 +1,73 @@
-import type { Capability } from "./types.js";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Capability, OrchestratorConfig, RoutePlan } from "./types.js";
 import { runProcess } from "./process.js";
+
+async function findProcessLogs(directory: string): Promise<string[]> {
+  const results: string[] = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) results.push(...await findProcessLogs(path));
+    else if (entry.isFile() && entry.name.startsWith("process-") && entry.name.endsWith(".log")) results.push(path);
+  }
+  return results;
+}
+
+export async function parseAvailableModelsFromLogs(logRoot: string): Promise<string[]> {
+  const models = new Set<string>();
+  for (const path of await findProcessLogs(logRoot)) {
+    const content = await readFile(path, "utf8");
+    for (const match of content.matchAll(/(?:\\"|")id(?:\\"|")\s*:\s*(?:\\"|")([^"\\]+)(?:\\"|")/g)) {
+      if (match[1]) models.add(match[1]);
+    }
+  }
+  return [...models].sort();
+}
+
+export async function discoverAvailableModels(cwd = process.cwd()): Promise<string[]> {
+  const injected = process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS;
+  if (injected) return injected.split(",").map((model) => model.trim()).filter(Boolean).sort();
+  const cachePath = join(homedir(), ".agency", "orchestrator", "model-catalog.json");
+  if (process.env.AGENCY_ORCHESTRATOR_REFRESH_MODELS !== "1") {
+    try {
+      const cache = JSON.parse(await readFile(cachePath, "utf8")) as { fetchedAt?: string; models?: string[] };
+      if (cache.fetchedAt && cache.models && Date.now() - Date.parse(cache.fetchedAt) < 15 * 60_000) return cache.models;
+    } catch {
+      // Missing or malformed cache is refreshed below.
+    }
+  }
+  const logRoot = await mkdtemp(join(tmpdir(), "agency-model-discovery-"));
+  try {
+    await runProcess({
+      executable: "agency",
+      args: [
+        "--log-dir", logRoot, "copilot", "--prompt", "model discovery preflight", "--model", "agency-orchestrator-invalid-sentinel",
+        "--silent", "--no-ask-user", "--disable-builtin-mcps", "--available-tools", "", "--max-ai-credits", "30",
+      ],
+      cwd,
+      timeoutMs: 30_000,
+    });
+    const models = await parseAvailableModelsFromLogs(logRoot);
+    if (models.length === 0) throw new Error("Copilot model discovery returned no model IDs.");
+    await mkdir(join(homedir(), ".agency", "orchestrator"), { recursive: true });
+    await writeFile(cachePath, `${JSON.stringify({ fetchedAt: new Date().toISOString(), models }, null, 2)}\n`, "utf8");
+    return models;
+  } finally {
+    await rm(logRoot, { recursive: true, force: true });
+  }
+}
+
+export function validateRouteModels(config: OrchestratorConfig, plan: RoutePlan, availableModels: string[], includeArchitect = true): void {
+  const available = new Set(availableModels);
+  const required = new Set(plan.steps.filter((step) => step.executor === "agency-copilot").map((step) => step.model).filter(Boolean));
+  for (const model of required) {
+    if (!available.has(model!)) throw new Error(`Configured Agency Copilot model is not available to this account: ${model}`);
+  }
+  if (includeArchitect && !available.has(config.roles.architect.model)) {
+    throw new Error(`Configured architect model is not available to this account: ${config.roles.architect.model}`);
+  }
+}
 
 export async function discoverCapabilities(): Promise<Capability[]> {
   try {

@@ -78,9 +78,13 @@ node dist/src/index.js benchmark benchmark.yaml benchmark-result.json
 
 For each task, the runner creates two detached worktrees from the same clean commit. The Auto lane uses `agency copilot --model auto`; the orchestrator lane uses the selected preset. Both receive the same objective, declared scope, constraints, acceptance commands, and per-session credit cap.
 
+Set `infrastructureRetries` to retry transient DNS, authentication-validation, connection, service, and rate-limit failures symmetrically. Exhausted transient failures are reported as `inconclusive`, not as model-quality failures. Lane order alternates by task to reduce time/order bias.
+
 Benchmark manifests accept code-change tasks only. Repository and remote operations such as `git push` are intentionally rejected from benchmarking because replaying side effects in two lanes would be unsafe and would not produce a meaningful comparison.
 
 The result records emitted AI credits, nano-AIU, premium requests, input/output/cache tokens, wall time, model-call count, first-attempt acceptance, escalations, retries, patch size, and acceptance output. `defectsAfterCompletion` is the number of failing `postCompletionChecks`; those checks are withheld from both implementation prompts. `humanInterventions` is zero because both benchmark lanes run non-interactively. Missing Agency metrics are omitted rather than estimated. The manifest supplies a finished specification, so the harness measures execution lanes and does not include the interactive architect session that originally wrote the specification; report that cost separately when evaluating total user workflow cost.
+
+Use `git diff HEAD --check` rather than `git diff --check` in post-completion checks. The former inspects both staged and unstaged candidate changes, keeping Auto and orchestrator scoring equivalent after three-way patch application.
 
 ## Development
 

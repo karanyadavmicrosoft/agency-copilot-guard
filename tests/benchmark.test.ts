@@ -8,13 +8,16 @@ import { runProcess } from "../src/process.js";
 describe("benchmark", () => {
   const roots: string[] = [];
   const originalPath = process.env.PATH;
+  const originalModels = process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS;
   afterEach(async () => {
     process.env.PATH = originalPath;
+    process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS = originalModels;
     delete process.env.AGENCY_ORCHESTRATOR_HOME;
     await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
   });
 
   it("compares Auto and adaptive orchestration from the same commit and checks", async () => {
+    process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS = "claude-opus-4.8,gpt-5-mini,gpt-5.3-codex,gemini-3.1-pro-preview,gpt-5.6-sol,claude-sonnet-4.6";
     const repository = await mkdtemp(join(tmpdir(), "agency-benchmark-repo-"));
     const state = await mkdtemp(join(tmpdir(), "agency-benchmark-state-"));
     const bin = await mkdtemp(join(tmpdir(), "agency-benchmark-bin-"));
@@ -39,11 +42,11 @@ const prompt=value("--prompt")??""; if(prompt.includes("Implement this task")||p
     await runProcess({ executable: "git", args: ["add", "."], cwd: repository, timeoutMs: 10_000 });
     await runProcess({ executable: "git", args: ["commit", "-m", "fixture"], cwd: repository, timeoutMs: 10_000 });
     const result = await runBenchmark({
-      version: 1, repositoryPath: repository, maxAiCreditsPerSession: 30,
+      version: 1, repositoryPath: repository, maxAiCreditsPerSession: 30, infrastructureRetries: 0, repetitions: 1,
       tasks: [{ name: "change-value", objective: "Change value", files: ["value.txt"], interfaces: [], constraints: [], acceptance: ["node check.mjs"], postCompletionChecks: ["node check.mjs"] }],
     }, output);
-    expect(result.tasks[0]?.auto).toMatchObject({ status: "accepted", modelCalls: 1, aiCredits: 1, humanInterventions: 0 });
-    expect(result.tasks[0]?.orchestrator).toMatchObject({ status: "accepted", modelCalls: 1, aiCredits: 1, escalations: 0 });
+    expect(result.tasks[0]?.auto).toMatchObject({ status: "accepted", requestedModel: "auto", modelCalls: 1, aiCredits: 1, humanInterventions: 0 });
+    expect(result.tasks[0]?.orchestrator).toMatchObject({ status: "accepted", requestedModel: "gpt-5.3-codex", modelCalls: 1, aiCredits: 1, escalations: 0 });
     expect(JSON.parse(await readFile(output, "utf8")).repository.head).toBe(result.repository.head);
   }, 20_000);
 });

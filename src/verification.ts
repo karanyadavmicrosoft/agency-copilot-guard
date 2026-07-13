@@ -13,7 +13,7 @@ const SHELL_METACHARACTERS = /(?:&&|\|\||[|;<>`\r\n])/;
 export async function runVerification(
   commands: string[],
   cwd: string,
-  options: { timeoutMs?: number; allowedExecutables?: string[]; shouldCancel?: () => Promise<boolean> } = {},
+  options: { timeoutMs?: number; allowedExecutables?: string[]; shouldCancel?: () => Promise<boolean>; stopOnFailure?: boolean } = {},
 ): Promise<VerificationResult[]> {
   const results: VerificationResult[] = [];
   for (const command of commands) {
@@ -47,7 +47,7 @@ export async function runVerification(
       passed: result.exitCode === 0 && !result.timedOut && !result.cancelled,
       durationMs: result.durationMs,
     });
-    if (result.exitCode !== 0 || result.timedOut) break;
+    if ((result.exitCode !== 0 || result.timedOut || result.cancelled) && options.stopOnFailure !== false) break;
   }
   return results;
 }

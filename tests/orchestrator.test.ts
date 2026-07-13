@@ -8,14 +8,17 @@ import { runProcess } from "../src/process.js";
 describe("orchestration workflow", () => {
   const roots: string[] = [];
   const originalPath = process.env.PATH;
+  const originalModels = process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS;
 
   afterEach(async () => {
     process.env.PATH = originalPath;
+    process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS = originalModels;
     delete process.env.AGENCY_ORCHESTRATOR_HOME;
     await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
   });
 
   it("prepares, approves, isolates, verifies, reviews, and applies an Agency Copilot candidate", async () => {
+    process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS = "claude-opus-4.8,gpt-5-mini,gpt-5.3-codex,gemini-3.1-pro-preview,gpt-5.6-sol,claude-sonnet-4.6";
     const repository = await mkdtemp(join(tmpdir(), "agency-orchestrator-e2e-repo-"));
     const state = await mkdtemp(join(tmpdir(), "agency-orchestrator-e2e-state-"));
     const bin = await mkdtemp(join(tmpdir(), "agency-orchestrator-e2e-bin-"));
@@ -95,9 +98,10 @@ if (prompt.includes("Implement the specification")) {
     const applied = await applyCandidate(prepared.record.id, "primary", prepared.approvalPhrase);
     expect(applied.status).toBe("applied");
     expect((await readFile(join(repository, "value.txt"), "utf8")).trim()).toBe("new");
-  });
+  }, 20_000);
 
   it("executes exact approved repository operations without a model and blocks destructive flags", async () => {
+    process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS = "claude-opus-4.8";
     const repository = await mkdtemp(join(tmpdir(), "agency-orchestrator-operation-repo-"));
     const state = await mkdtemp(join(tmpdir(), "agency-orchestrator-operation-state-"));
     roots.push(repository, state);

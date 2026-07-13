@@ -1,6 +1,8 @@
 version: 1
 repositoryPath: C:/path/to/repository
 maxAiCreditsPerSession: 30
+infrastructureRetries: 2
+repetitions: 1
 
 tasks:
   - name: documented-task-name
@@ -11,4 +13,5 @@ tasks:
     acceptance:
       - npm test -- --runInBand
     postCompletionChecks:
+      - git diff HEAD --check
       - npm run test:hidden-regression
