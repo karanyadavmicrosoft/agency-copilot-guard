@@ -48,7 +48,7 @@ function summarizeRun(record: Awaited<ReturnType<typeof loadRun>>) {
 }
 
 export function createServer(cwd = process.cwd()): McpServer {
-  const server = new McpServer({ name: "agency-guard", version: "0.2.1" });
+  const server = new McpServer({ name: "agency-guard", version: "0.2.2" });
 
   server.registerTool("capabilities", { description: "Discover installed orchestration engines without invoking a model." }, async () => text(await discoverCapabilities()));
 

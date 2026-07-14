@@ -1,6 +1,6 @@
 {
   "name": "agency-copilot-guard",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "User-controlled model routing, deterministic verification, local approvals, and usage insights for Agency Copilot.",
   "type": "module",
   "bin": {
@@ -19,7 +19,6 @@
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "start": "node dist/src/index.js",
-    "prepare": "npm run build",
     "prepack": "npm run check && npm test && npm run build"
   },
   "dependencies": {

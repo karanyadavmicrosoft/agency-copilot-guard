@@ -1,0 +1,114 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parse } from "yaml";
+import { z } from "zod";
+import { PRESET_NAMES, ROLE_NAMES } from "./types.js";
+const roleSchema = z.object({
+    model: z.string().min(1),
+    permission: z.enum(["read-only", "workspace-write"]),
+    timeoutSeconds: z.number().int().positive().max(3600).optional(),
+    maxAiCredits: z.number().int().min(30).optional(),
+});
+const rolesShape = Object.fromEntries(ROLE_NAMES.map((name) => [name, roleSchema]));
+const configSchema = z.object({
+    version: z.literal(1),
+    mode: z.enum(["policy", "manual"]).default("policy"),
+    preset: z.enum(PRESET_NAMES).default("guarded-auto"),
+    copilotMaxAiCredits: z.number().int().min(30).optional(),
+    roles: z.object(rolesShape),
+    verification: z.array(z.string().min(1)).default([]),
+    adaptive: z.object({
+        maxRepairAttempts: z.number().int().min(0).max(3).default(1),
+        reviewChangedFiles: z.number().int().positive().default(4),
+        reviewChangedLines: z.number().int().positive().default(200),
+        approvalTtlMinutes: z.number().int().positive().max(1440).default(30),
+        lockStaleMinutes: z.number().int().positive().max(1440).default(60),
+    }),
+    security: z.object({
+        verificationTimeoutSeconds: z.number().int().positive().max(3600).default(600),
+        allowedVerificationExecutables: z.array(z.string().min(1)).default([
+            "npm", "npx", "pnpm", "yarn", "node", "git", "dotnet", "cargo", "go", "pytest", "python", "mvn", "gradle", "gradlew", "gradlew.bat",
+        ]),
+        allowedOperationPrefixes: z.array(z.string().min(1)).default([
+            "git status", "git log", "git diff",
+        ]),
+        forbiddenOperationArguments: z.array(z.string().min(1)).default([
+            "--force", "--force-with-lease", "--delete", "reset --hard", "clean -f", "branch -D",
+        ]),
+    }),
+});
+export const DEFAULT_CONFIG = {
+    version: 1,
+    mode: "policy",
+    preset: "guarded-auto",
+    roles: {
+        architect: { model: "claude-opus-4.8", permission: "read-only" },
+        explore: { model: "gpt-5-mini", permission: "read-only", maxAiCredits: 30 },
+        mechanical: { model: "auto", permission: "workspace-write", maxAiCredits: 30 },
+        implement: { model: "auto", permission: "workspace-write", maxAiCredits: 30 },
+        repair: { model: "auto", permission: "workspace-write", maxAiCredits: 30 },
+        implementAlt: { model: "gemini-3.1-pro-preview", permission: "workspace-write", maxAiCredits: 30 },
+        advisor: { model: "gpt-5.6-sol", permission: "read-only", maxAiCredits: 30 },
+        review: { model: "claude-sonnet-4.6", permission: "read-only", maxAiCredits: 30 },
+    },
+    verification: [],
+    adaptive: {
+        maxRepairAttempts: 1,
+        reviewChangedFiles: 4,
+        reviewChangedLines: 200,
+        approvalTtlMinutes: 30,
+        lockStaleMinutes: 60,
+    },
+    security: {
+        verificationTimeoutSeconds: 600,
+        allowedVerificationExecutables: [
+            "npm", "npx", "pnpm", "yarn", "node", "git", "dotnet", "cargo", "go", "pytest", "python", "mvn", "gradle", "gradlew", "gradlew.bat",
+        ],
+        allowedOperationPrefixes: [
+            "git status", "git log", "git diff",
+        ],
+        forbiddenOperationArguments: ["--force", "--force-with-lease", "--delete", "reset --hard", "clean -f", "branch -D"],
+    },
+};
+async function readYaml(path) {
+    try {
+        return parse(await readFile(path, "utf8"));
+    }
+    catch (error) {
+        if (error.code === "ENOENT")
+            return undefined;
+        throw error;
+    }
+}
+function mergeConfig(base, overlay, includeSecurity) {
+    if (!overlay)
+        return base;
+    const value = overlay;
+    const roleOverlay = (value.roles ?? {});
+    const roles = Object.fromEntries(ROLE_NAMES.map((name) => [name, { ...base.roles[name], ...roleOverlay[name] }]));
+    return configSchema.parse({
+        ...base,
+        ...value,
+        roles,
+        adaptive: { ...base.adaptive, ...(value.adaptive ?? {}) },
+        security: includeSecurity ? { ...base.security, ...(value.security ?? {}) } : base.security,
+    });
+}
+export function agencyGuardUserHome() {
+    return process.env.AGENCY_GUARD_USER_HOME ?? homedir();
+}
+export function userConfigPath() {
+    return join(agencyGuardUserHome(), ".agency", "guard.yaml");
+}
+export async function loadConfig(cwd, explicitPath) {
+    const userPath = userConfigPath();
+    const repoPath = join(cwd, ".agency", "orchestrator.yaml");
+    let config = DEFAULT_CONFIG;
+    config = mergeConfig(config, await readYaml(userPath), true);
+    config = mergeConfig(config, await readYaml(repoPath), false);
+    if (explicitPath)
+        config = mergeConfig(config, await readYaml(explicitPath), false);
+    return config;
+}
+//# sourceMappingURL=config.js.map

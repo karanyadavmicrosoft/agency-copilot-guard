@@ -26,4 +26,7 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - name: Verify committed runtime
+        shell: bash
+        run: git diff --exit-code -- dist/src
       - run: npm pack --dry-run

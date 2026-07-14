@@ -43,7 +43,7 @@ describe("Agency Guard CLI", () => {
     expect(mcp.mcpServers.existing).toEqual({ command: "keep" });
     expect(mcp.mcpServers["agency-guard"]).toMatchObject({
       command: "agency",
-      args: ["mcp", "npx", "--package", "github:karan68/agency-copilot-guard#v0.2.1", "serve"],
+      args: ["mcp", "npx", "--package", "github:karan68/agency-copilot-guard#v0.2.2", "serve"],
     });
     expect(await readFile(join(home, ".copilot", "agents", "agency-guard.md"), "utf8")).toContain("name: agency-guard");
     const migrated = parse(await readFile(join(home, ".agency", "guard.yaml"), "utf8")) as { preset: string; security?: unknown };
