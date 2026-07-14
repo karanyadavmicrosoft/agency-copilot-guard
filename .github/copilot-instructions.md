@@ -1,4 +1,4 @@
-# Agency Orchestrator
+# Agency Guard
 
 - Use the supported MCP TypeScript SDK v1 documentation: https://ts.sdk.modelcontextprotocol.io/
 - Keep engine adapters deterministic and testable. Never silently substitute a model or engine.

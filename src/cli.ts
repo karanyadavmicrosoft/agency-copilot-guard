@@ -1,54 +1,94 @@
 import { spawn } from "node:child_process";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { discoverCapabilities } from "./capabilities.js";
+import { discoverAvailableModels, discoverCapabilities } from "./capabilities.js";
 import { loadBenchmarkManifest, runBenchmark } from "./benchmark.js";
-import { loadConfig } from "./config.js";
+import { agencyGuardUserHome, loadConfig, userConfigPath } from "./config.js";
 import { AGENT_CONTENT, AGENT_NAME, BENCHMARK_SAMPLE, SAMPLE_CONFIG } from "./assets.js";
-import { PRESET_NAMES, type PresetName } from "./types.js";
+import { PRESET_NAMES, ROLE_NAMES, type PresetName, type RoleName } from "./types.js";
 import { parse, stringify } from "yaml";
+import { grantRunApproval, stateRoot } from "./state.js";
+import { readInsights } from "./insights.js";
 
-function projectRoot(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const PACKAGE_SPEC = process.env.AGENCY_GUARD_PACKAGE_SPEC ?? "github:karan68/agency-copilot-guard#v0.2.0";
+
+function userPaths() {
+  const home = agencyGuardUserHome();
+  return {
+    agent: join(home, ".copilot", "agents", `${AGENT_NAME}.md`),
+    legacyAgent: join(home, ".copilot", "agents", "cost-orchestrator.md"),
+    mcp: join(home, ".copilot", "mcp-config.json"),
+    config: userConfigPath(),
+    legacyConfig: join(home, ".agency", "orchestrator.yaml"),
+  };
+}
+
+async function readMcp(path: string): Promise<{ mcpServers?: Record<string, unknown> }> {
+  try { return JSON.parse(await readFile(path, "utf8")) as { mcpServers?: Record<string, unknown> }; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+async function initialConfig(paths: ReturnType<typeof userPaths>): Promise<string> {
+  try {
+    const legacy = (parse(await readFile(paths.legacyConfig, "utf8")) ?? {}) as Record<string, unknown>;
+    delete legacy.security;
+    return stringify(legacy);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return SAMPLE_CONFIG;
+  }
 }
 
 async function install(): Promise<number> {
-  const root = projectRoot();
-  const agentPath = join(homedir(), ".copilot", "agents", `${AGENT_NAME}.md`);
-  const mcpPath = join(homedir(), ".copilot", "mcp-config.json");
-  const configPath = join(homedir(), ".agency", "orchestrator.yaml");
-  await mkdir(dirname(agentPath), { recursive: true });
-  await mkdir(dirname(configPath), { recursive: true });
-  await writeFile(agentPath, AGENT_CONTENT, "utf8");
+  const paths = userPaths();
+  const capabilities = await discoverCapabilities();
+  if (!capabilities.some((capability) => capability.available)) throw new Error("Agency Copilot is not available. Install Agency first from https://aka.ms/agency.");
+  await mkdir(dirname(paths.agent), { recursive: true });
+  await mkdir(dirname(paths.config), { recursive: true });
+  await writeFile(paths.agent, AGENT_CONTENT, "utf8");
+  await rm(paths.legacyAgent, { force: true });
 
-  let mcp: { mcpServers?: Record<string, unknown> } = {};
-  try { mcp = JSON.parse(await readFile(mcpPath, "utf8")) as typeof mcp; } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
+  const mcp = await readMcp(paths.mcp);
   mcp.mcpServers ??= {};
-  mcp.mcpServers["agency-orchestrator"] = {
+  delete mcp.mcpServers["agency-orchestrator"];
+  mcp.mcpServers["agency-guard"] = {
     type: "stdio",
-    command: process.execPath,
-    args: [join(root, "dist", "src", "index.js"), "serve"],
+    command: "agency",
+    args: ["mcp", "npx", "--package", PACKAGE_SPEC, "serve"],
     tools: ["*"],
   };
-  await writeFile(mcpPath, `${JSON.stringify(mcp, null, 2)}\n`, "utf8");
+  await writeFile(paths.mcp, `${JSON.stringify(mcp, null, 2)}\n`, "utf8");
 
-  try { await access(configPath); } catch { await writeFile(configPath, SAMPLE_CONFIG, "utf8"); }
-  console.log(JSON.stringify({ installed: true, agentPath, mcpPath, configPath }, null, 2));
+  try { await access(paths.config); } catch { await writeFile(paths.config, await initialConfig(paths), "utf8"); }
+  console.log(`Agency Guard installed.\n\nStart:\n  agency-guard start\n\nCustomize models:\n  agency-guard models\n  agency-guard models set implement auto\n\nFiles:\n  Agent:  ${paths.agent}\n  Config: ${paths.config}\n  MCP:    ${paths.mcp}`);
+  return 0;
+}
+
+async function uninstall(args: string[]): Promise<number> {
+  const paths = userPaths();
+  const mcp = await readMcp(paths.mcp);
+  if (mcp.mcpServers) {
+    delete mcp.mcpServers["agency-guard"];
+    delete mcp.mcpServers["agency-orchestrator"];
+    await writeFile(paths.mcp, `${JSON.stringify(mcp, null, 2)}\n`, "utf8");
+  }
+  await rm(paths.agent, { force: true });
+  await rm(paths.legacyAgent, { force: true });
+  if (args.includes("--purge")) {
+    await rm(paths.config, { force: true });
+    await rm(stateRoot(), { recursive: true, force: true });
+  }
+  console.log(args.includes("--purge") ? "Agency Guard uninstalled and local configuration/run data removed." : "Agency Guard uninstalled. Configuration and run history were preserved.");
   return 0;
 }
 
 async function doctor(): Promise<number> {
   const capabilities = await discoverCapabilities();
-  const paths = {
-    agent: join(homedir(), ".copilot", "agents", `${AGENT_NAME}.md`),
-    mcp: join(homedir(), ".copilot", "mcp-config.json"),
-    config: join(homedir(), ".agency", "orchestrator.yaml"),
-  };
-  const exists = Object.fromEntries(await Promise.all(Object.entries(paths).map(async ([key, path]) => {
+  const paths = userPaths();
+  const requiredPaths = { agent: paths.agent, mcp: paths.mcp, config: paths.config };
+  const exists = Object.fromEntries(await Promise.all(Object.entries(requiredPaths).map(async ([key, path]) => {
     try { await access(path); return [key, true]; } catch { return [key, false]; }
   })));
   let config;
@@ -57,14 +97,20 @@ async function doctor(): Promise<number> {
   console.log(JSON.stringify({
     capabilities, paths, exists, config,
     configError,
-    modelResolution: "Model slugs are user-configurable and validated by Agency Copilot when a session starts; doctor does not claim account availability.",
+    packageSpec: PACKAGE_SPEC,
+    modelResolution: "Models are user-controlled and preflighted before each run. 'auto' delegates model selection to Copilot Auto.",
   }, null, 2));
   return capabilities.some((item) => item.available) && Object.values(exists).every(Boolean) ? 0 : 1;
 }
 
 async function setPreset(value: string): Promise<number> {
+  if (!value) {
+    const config = await loadConfig(process.cwd());
+    console.log(`Active preset: ${config.preset}\nAvailable: ${PRESET_NAMES.join(", ")}`);
+    return 0;
+  }
   if (!PRESET_NAMES.includes(value as PresetName)) throw new Error(`Unknown preset ${value}. Choose: ${PRESET_NAMES.join(", ")}`);
-  const configPath = join(homedir(), ".agency", "orchestrator.yaml");
+  const configPath = userConfigPath();
   let document: Record<string, unknown> = {};
   try { document = (parse(await readFile(configPath, "utf8")) ?? {}) as Record<string, unknown>; } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -77,9 +123,86 @@ async function setPreset(value: string): Promise<number> {
   return 0;
 }
 
+async function models(args: string[]): Promise<number> {
+  const configPath = userConfigPath();
+  if (args[0] === "available") {
+    const available = await discoverAvailableModels(process.cwd());
+    console.log(`Available Agency Copilot models\n${available.map((model) => `  ${model}`).join("\n")}`);
+    return 0;
+  }
+  if (args[0] === "set") {
+    const role = args[1] as RoleName | undefined;
+    const model = args[2];
+    if (!role || !ROLE_NAMES.includes(role)) throw new Error(`Unknown role ${role ?? ""}. Choose: ${ROLE_NAMES.join(", ")}`);
+    if (!model) throw new Error("Usage: agency-guard models set <role> <model>");
+    let document: Record<string, unknown> = {};
+    try { document = (parse(await readFile(configPath, "utf8")) ?? {}) as Record<string, unknown>; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const roleDocument = (document.roles ?? {}) as Record<string, Record<string, unknown>>;
+    roleDocument[role] = { ...(roleDocument[role] ?? {}), model };
+    document.version ??= 1;
+    document.roles = roleDocument;
+    await mkdir(dirname(configPath), { recursive: true });
+    await writeFile(configPath, stringify(document), "utf8");
+    console.log(`${role} model set to ${model}. Availability will be checked before execution.`);
+    return 0;
+  }
+  if (args[0] === "reset") {
+    const role = args[1] as RoleName | undefined;
+    if (!role || !ROLE_NAMES.includes(role)) throw new Error(`Unknown role ${role ?? ""}. Choose: ${ROLE_NAMES.join(", ")}`);
+    let document: Record<string, unknown> = {};
+    try { document = (parse(await readFile(configPath, "utf8")) ?? {}) as Record<string, unknown>; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const roleDocument = (document.roles ?? {}) as Record<string, Record<string, unknown>>;
+    if (roleDocument[role]) delete roleDocument[role].model;
+    document.roles = roleDocument;
+    await writeFile(configPath, stringify(document), "utf8");
+    console.log(`${role} model reset to the package default.`);
+    return 0;
+  }
+  const config = await loadConfig(process.cwd());
+  console.log(`Models (${configPath})\n${ROLE_NAMES.map((role) => `  ${role.padEnd(12)} ${config.roles[role].model}`).join("\n")}`);
+  return 0;
+}
+
+async function configCommand(args: string[]): Promise<number> {
+  const path = userConfigPath();
+  if (args[0] === "path") {
+    console.log(path);
+    return 0;
+  }
+  console.log(stringify(await loadConfig(process.cwd())));
+  return 0;
+}
+
+async function approve(args: string[], action: "execute" | "apply"): Promise<number> {
+  const runId = args[0];
+  if (!runId) throw new Error(action === "execute" ? "Usage: agency-guard approve <run-id>" : "Usage: agency-guard approve-apply <run-id> <candidate-id> [--allow-unverified]");
+  const candidateId = action === "apply" ? args[1] : undefined;
+  await grantRunApproval(runId, action, candidateId, args.includes("--allow-unverified"));
+  console.log(action === "execute" ? `Approved one execution for run ${runId}. Return to Agency Copilot and confirm.` : `Approved one application of candidate ${candidateId} for run ${runId}. Return to Agency Copilot and confirm.`);
+  return 0;
+}
+
+async function insights(args: string[]): Promise<number> {
+  const json = args.includes("--json");
+  const runId = args.find((arg) => !arg.startsWith("--"));
+  const report = await readInsights(runId);
+  if (json) console.log(JSON.stringify(report, null, 2));
+  else {
+    console.log(`Agency Guard insights\n  Runs: ${report.totals.runs} (${report.totals.completed} completed, ${report.totals.failed} failed)\n  Model calls: ${report.totals.modelCalls}\n  Input tokens: ${report.totals.inputTokens ?? "not emitted"}\n  Output tokens: ${report.totals.outputTokens ?? "not emitted"}\n  Cache read tokens: ${report.totals.cacheReadTokens ?? "not emitted"}\n  Reasoning tokens: ${report.totals.reasoningTokens ?? "not emitted"}\n  nano-AIU: ${report.totals.nanoAiu ?? "not emitted"}\n  Premium requests: ${report.totals.premiumRequests ?? "not emitted"}\n  Escalations: ${report.totals.escalations}\n  Retries: ${report.totals.retries}`);
+    for (const run of report.runs.slice(0, runId ? 1 : 10)) {
+      console.log(`\n${run.runId}  ${run.status}\n  ${run.objective}\n  Models: ${run.requestedModels.join(", ") || "none"} -> ${run.resolvedModels.join(", ") || "not emitted"}\n  Calls: ${run.modelCalls}, input/output: ${run.inputTokens ?? "?"}/${run.outputTokens ?? "?"}, verification: ${run.verificationPassed} passed/${run.verificationFailed} failed`);
+    }
+  }
+  return 0;
+}
+
 async function benchmark(args: string[]): Promise<number> {
   const manifestPath = args[0];
-  if (!manifestPath) throw new Error("Usage: agency-orchestrator benchmark <manifest.yaml> [output.json]");
+  if (!manifestPath) throw new Error("Usage: agency-guard benchmark <manifest.yaml> [output.json]");
   const outputPath = resolve(args[1] ?? `benchmark-${Date.now()}.json`);
   const manifest = await loadBenchmarkManifest(manifestPath);
   const result = await runBenchmark(manifest, outputPath);
@@ -96,7 +219,7 @@ async function launch(args: string[]): Promise<number> {
   const agencyArgs = ["copilot", "--agent", AGENT_NAME, "--model", config.roles.architect.model];
   if (config.copilotMaxAiCredits !== undefined) agencyArgs.push("--max-ai-credits", String(config.copilotMaxAiCredits));
   return new Promise((resolveExit, reject) => {
-    const child = spawn("agency", agencyArgs, { cwd, stdio: "inherit", shell: process.platform === "win32" });
+    const child = spawn("agency", agencyArgs, { cwd, stdio: "inherit" });
     child.on("error", reject);
     child.on("close", (code) => resolveExit(code ?? 1));
   });
@@ -105,9 +228,15 @@ async function launch(args: string[]): Promise<number> {
 export async function runCli(args: string[]): Promise<number> {
   const [command, ...rest] = args;
   if (command === "install") return install();
+  if (command === "uninstall") return uninstall(rest);
   if (command === "doctor") return doctor();
-  if (command === "launch") return launch(rest);
+  if (command === "start" || command === "launch") return launch(rest);
   if (command === "preset") return setPreset(rest[0] ?? "");
+  if (command === "models") return models(rest);
+  if (command === "config") return configCommand(rest);
+  if (command === "approve") return approve(rest, "execute");
+  if (command === "approve-apply") return approve(rest, "apply");
+  if (command === "insights") return insights(rest);
   if (command === "benchmark") return benchmark(rest);
   if (command === "benchmark-sample") {
     const destination = resolve(rest[0] ?? "benchmark.example.yaml");
@@ -122,6 +251,6 @@ export async function runCli(args: string[]): Promise<number> {
     console.log(destination);
     return 0;
   }
-  console.error("Usage: agency-orchestrator <install|doctor|launch|preset|benchmark|benchmark-sample|sample-config|serve>");
+  console.error("Agency Guard\n\nUsage:\n  agency-guard install\n  agency-guard start [--cwd <repo>]\n  agency-guard models\n  agency-guard models available\n  agency-guard models set <role> <model>\n  agency-guard models reset <role>\n  agency-guard preset [name]\n  agency-guard config [path]\n  agency-guard approve <run-id>\n  agency-guard approve-apply <run-id> <candidate-id> [--allow-unverified]\n  agency-guard insights [run-id] [--json]\n  agency-guard doctor\n  agency-guard uninstall [--purge]");
   return 2;
 }

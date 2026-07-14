@@ -4,6 +4,18 @@ import { join } from "node:path";
 import type { Capability, OrchestratorConfig, RoutePlan } from "./types.js";
 import { runProcess } from "./process.js";
 
+const MODEL_CACHE_TTL_MS = 15 * 60_000;
+const MODEL_CACHE_FALLBACK_TTL_MS = 24 * 60 * 60_000;
+
+type ModelCatalog = { fetchedAt?: string; models?: string[] };
+
+export function readUsableModelCache(catalog: ModelCatalog, maximumAgeMs: number, now = Date.now()): string[] | undefined {
+  if (!catalog.fetchedAt || !Array.isArray(catalog.models) || catalog.models.length === 0) return undefined;
+  const fetchedAt = Date.parse(catalog.fetchedAt);
+  if (!Number.isFinite(fetchedAt) || now - fetchedAt >= maximumAgeMs) return undefined;
+  return catalog.models;
+}
+
 async function findProcessLogs(directory: string): Promise<string[]> {
   const results: string[] = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -29,10 +41,13 @@ export async function discoverAvailableModels(cwd = process.cwd()): Promise<stri
   const injected = process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS;
   if (injected) return injected.split(",").map((model) => model.trim()).filter(Boolean).sort();
   const cachePath = join(homedir(), ".agency", "orchestrator", "model-catalog.json");
+  let fallbackModels: string[] | undefined;
   if (process.env.AGENCY_ORCHESTRATOR_REFRESH_MODELS !== "1") {
     try {
-      const cache = JSON.parse(await readFile(cachePath, "utf8")) as { fetchedAt?: string; models?: string[] };
-      if (cache.fetchedAt && cache.models && Date.now() - Date.parse(cache.fetchedAt) < 15 * 60_000) return cache.models;
+      const cache = JSON.parse(await readFile(cachePath, "utf8")) as ModelCatalog;
+      const freshModels = readUsableModelCache(cache, MODEL_CACHE_TTL_MS);
+      if (freshModels) return freshModels;
+      fallbackModels = readUsableModelCache(cache, MODEL_CACHE_FALLBACK_TTL_MS);
     } catch {
       // Missing or malformed cache is refreshed below.
     }
@@ -49,7 +64,10 @@ export async function discoverAvailableModels(cwd = process.cwd()): Promise<stri
       timeoutMs: 30_000,
     });
     const models = await parseAvailableModelsFromLogs(logRoot);
-    if (models.length === 0) throw new Error("Copilot model discovery returned no model IDs.");
+    if (models.length === 0) {
+      if (fallbackModels) return fallbackModels;
+      throw new Error("Copilot model discovery returned no model IDs and no recent cached catalog is available.");
+    }
     await mkdir(join(homedir(), ".agency", "orchestrator"), { recursive: true });
     await writeFile(cachePath, `${JSON.stringify({ fetchedAt: new Date().toISOString(), models }, null, 2)}\n`, "utf8");
     return models;
@@ -62,6 +80,7 @@ export function validateRouteModels(config: OrchestratorConfig, plan: RoutePlan,
   const available = new Set(availableModels);
   const required = new Set(plan.steps.filter((step) => step.executor === "agency-copilot").map((step) => step.model).filter(Boolean));
   for (const model of required) {
+    if (model === "auto") continue;
     if (!available.has(model!)) throw new Error(`Configured Agency Copilot model is not available to this account: ${model}`);
   }
   if (includeArchitect && !available.has(config.roles.architect.model)) {

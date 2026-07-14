@@ -9,7 +9,10 @@ import { planRoute } from "../src/routing.js";
 
 describe("model configuration", () => {
   const roots: string[] = [];
-  afterEach(async () => Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))));
+  afterEach(async () => {
+    delete process.env.AGENCY_GUARD_USER_HOME;
+    await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  });
 
   it("accepts future Agency Copilot model slugs without claiming availability", async () => {
     const root = await mkdtemp(join(tmpdir(), "agency-config-"));
@@ -35,5 +38,18 @@ describe("model configuration", () => {
     await mkdir(nested);
     await writeFile(join(nested, "process-1.log"), String.raw`fetched models [{\"id\":\"gpt-5.3-codex\"},{\"id\":\"claude-opus-4.8\"}]`);
     expect(await parseAvailableModelsFromLogs(root)).toEqual(["claude-opus-4.8", "gpt-5.3-codex"]);
+  });
+
+  it("does not allow repository configuration to broaden user security policy", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agency-config-security-"));
+    roots.push(root);
+    process.env.AGENCY_GUARD_USER_HOME = root;
+    await mkdir(join(root, ".agency"), { recursive: true });
+    await writeFile(join(root, ".agency", "guard.yaml"), "version: 1\nsecurity:\n  allowedOperationPrefixes: [git status]\n");
+    await writeFile(join(root, ".agency", "orchestrator.yaml"), "version: 1\nsecurity:\n  allowedOperationPrefixes: [git push]\n");
+
+    const config = await loadConfig(root);
+
+    expect(config.security.allowedOperationPrefixes).toEqual(["git status"]);
   });
 });

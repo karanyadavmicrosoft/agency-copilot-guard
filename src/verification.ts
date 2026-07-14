@@ -1,14 +1,10 @@
+import { parseArgsStringToArgv } from "string-argv";
 import type { VerificationResult } from "./types.js";
 import { runProcess } from "./process.js";
 
-function executableOf(command: string): string {
-  const trimmed = command.trim();
-  const match = trimmed.match(/^"([^"]+)"|^'([^']+)'|^(\S+)/);
-  const value = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
+function executableOf(value: string): string {
   return value.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
 }
-
-const SHELL_METACHARACTERS = /(?:&&|\|\||[|;<>`\r\n])/;
 
 export async function runVerification(
   commands: string[],
@@ -17,28 +13,34 @@ export async function runVerification(
 ): Promise<VerificationResult[]> {
   const results: VerificationResult[] = [];
   for (const command of commands) {
-    if (SHELL_METACHARACTERS.test(command)) {
+    let argv: string[];
+    try {
+      argv = parseArgsStringToArgv(command);
+    } catch (error) {
       results.push({
         command,
         exitCode: null,
         stdout: "",
-        stderr: "Compound shell syntax and redirection are not allowed in verification commands.",
+        stderr: `Verification command could not be parsed: ${error instanceof Error ? error.message : String(error)}`,
         passed: false,
         durationMs: 0,
       });
       break;
     }
+    const executable = argv.shift();
+    if (!executable) {
+      results.push({ command, exitCode: null, stdout: "", stderr: "Verification command is empty.", passed: false, durationMs: 0 });
+      break;
+    }
     const allowed = options.allowedExecutables?.map((item) => item.toLowerCase());
-    if (allowed && !allowed.includes(executableOf(command))) {
+    if (allowed && !allowed.includes(executableOf(executable))) {
       results.push({
-        command, exitCode: null, stdout: "", stderr: `Verification executable is not allowlisted: ${executableOf(command)}`,
+        command, exitCode: null, stdout: "", stderr: `Verification executable is not allowlisted: ${executableOf(executable)}`,
         passed: false, durationMs: 0,
       });
       break;
     }
-    const executable = process.platform === "win32" ? (process.env.ComSpec ?? "cmd.exe") : "/bin/sh";
-    const args = process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-lc", command];
-    const result = await runProcess({ executable, args, cwd, timeoutMs: options.timeoutMs ?? 600_000, shouldCancel: options.shouldCancel });
+    const result = await runProcess({ executable, args: argv, cwd, timeoutMs: options.timeoutMs ?? 600_000, shouldCancel: options.shouldCancel });
     results.push({
       command,
       exitCode: result.exitCode,

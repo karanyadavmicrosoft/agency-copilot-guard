@@ -46,7 +46,17 @@ const prompt=value("--prompt")??""; if(prompt.includes("Implement this task")||p
       tasks: [{ name: "change-value", objective: "Change value", files: ["value.txt"], interfaces: [], constraints: [], acceptance: ["node check.mjs"], postCompletionChecks: ["node check.mjs"] }],
     }, output);
     expect(result.tasks[0]?.auto).toMatchObject({ status: "accepted", requestedModel: "auto", modelCalls: 1, aiCredits: 1, humanInterventions: 0 });
-    expect(result.tasks[0]?.orchestrator).toMatchObject({ status: "accepted", requestedModel: "gpt-5.3-codex", modelCalls: 1, aiCredits: 1, escalations: 0 });
+    expect(result.tasks[0]?.orchestrator).toMatchObject({ status: "accepted", requestedModel: "auto", modelCalls: 1, aiCredits: 1, escalations: 0 });
     expect(JSON.parse(await readFile(output, "utf8")).repository.head).toBe(result.repository.head);
+    const resumed = await runBenchmark({
+      version: 1, repositoryPath: repository, maxAiCreditsPerSession: 30, infrastructureRetries: 0, repetitions: 1,
+      tasks: [{ name: "change-value", objective: "Change value", files: ["value.txt"], interfaces: [], constraints: [], acceptance: ["node check.mjs"], postCompletionChecks: ["node check.mjs"] }],
+    }, output);
+    expect(resumed.tasks).toEqual(result.tasks);
+    expect(resumed.createdAt).toBe(result.createdAt);
+    await expect(runBenchmark({
+      version: 1, repositoryPath: repository, maxAiCreditsPerSession: 30, infrastructureRetries: 0, repetitions: 1,
+      tasks: [{ name: "change-value", objective: "A changed objective", files: ["value.txt"], interfaces: [], constraints: [], acceptance: ["node check.mjs"], postCompletionChecks: ["node check.mjs"] }],
+    }, output)).rejects.toThrow("manifest or effective configuration does not match");
   }, 20_000);
 });

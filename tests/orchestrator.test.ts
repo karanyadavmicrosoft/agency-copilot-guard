@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyCandidate, executeRun, prepareRun } from "../src/orchestrator.js";
 import { runProcess } from "../src/process.js";
+import { grantRunApproval } from "../src/state.js";
 
 describe("orchestration workflow", () => {
   const roots: string[] = [];
@@ -42,7 +43,7 @@ if (logRoot) {
       tokenDetails: { input: { tokenCount: 5 }, output: { tokenCount: 2 } } }
   }) + "\\n");
 }
-if (prompt.includes("Implement the specification")) {
+if (prompt.includes("Implement this task")) {
   writeFileSync(join(process.cwd(), "value.txt"), "new\\n");
   console.log("implemented");
 } else if (prompt.includes("Review the staged implementation")) {
@@ -80,8 +81,10 @@ if (prompt.includes("Implement the specification")) {
         verification: ["node check.mjs"],
       },
     });
-    const completed = await executeRun(prepared.record.id, prepared.approvalPhrase);
+    await grantRunApproval(prepared.record.id, "execute");
+    const completed = await executeRun(prepared.record.id);
 
+    expect(completed.error).toBeUndefined();
     expect(completed.status).toBe("completed");
     expect(completed.candidates).toHaveLength(1);
     expect(completed.candidates[0]?.id).toBe("primary");
@@ -95,7 +98,8 @@ if (prompt.includes("Implement the specification")) {
     expect(completed.candidates[0]?.worker.usage?.totalNanoAiu).toBe(10);
     expect((await readFile(join(repository, "value.txt"), "utf8")).trim()).toBe("old");
 
-    const applied = await applyCandidate(prepared.record.id, "primary", prepared.approvalPhrase);
+    await grantRunApproval(prepared.record.id, "apply", "primary");
+    const applied = await applyCandidate(prepared.record.id, "primary");
     expect(applied.status).toBe("applied");
     expect((await readFile(join(repository, "value.txt"), "utf8")).trim()).toBe("new");
   }, 20_000);
@@ -117,7 +121,8 @@ if (prompt.includes("Implement the specification")) {
       repositoryPath: repository,
       spec: { objective: "Run git status", files: [], interfaces: [], constraints: [], operations: ["git status --short"], verification: ["git status --short"] },
     });
-    const completed = await executeRun(prepared.record.id, prepared.approvalPhrase);
+    await grantRunApproval(prepared.record.id, "execute");
+    const completed = await executeRun(prepared.record.id);
     expect(completed).toMatchObject({ status: "completed", escalationCount: 0, retryCount: 0 });
     expect(completed.operationResults).toHaveLength(1);
     expect(completed.candidates).toHaveLength(0);
@@ -126,8 +131,9 @@ if (prompt.includes("Implement the specification")) {
       repositoryPath: repository,
       spec: { objective: "Force push", files: [], interfaces: [], constraints: [], operations: ["git push --force"], verification: ["git status --short"] },
     });
-    const blocked = await executeRun(destructive.record.id, destructive.approvalPhrase);
+    await grantRunApproval(destructive.record.id, "execute");
+    const blocked = await executeRun(destructive.record.id);
     expect(blocked.status).toBe("failed");
-    expect(blocked.error).toContain("forbidden argument");
+    expect(blocked.error).toContain("not allowlisted");
   });
 });

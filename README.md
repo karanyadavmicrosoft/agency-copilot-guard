@@ -1,97 +1,188 @@
-# Agency Orchestrator
+# Agency Guard
 
-A user-controlled model router for Agency Copilot. Every architect, explorer, implementer, advisor, and reviewer is an `agency copilot` session; roles differ only by the Copilot model, tool permissions, timeout, and AI-credit cap selected by the user. Candidate patches are independently reviewed, deterministically verified, and never applied without explicit user approval.
+Agency Guard is an experimental assurance layer for Agency Copilot. Copilot Auto can choose routine implementation models; you retain per-phase model control, deterministic verification, isolated candidate patches, terminal-only approvals, and emitted usage insights.
+
+It does not claim to be cheaper than plain Auto. The repeated benchmark found equal functional quality on the tested repairs, but no reliable cost or speed advantage. See [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md).
+
+## Requirements
+
+- Agency CLI with `agency copilot` available: <https://aka.ms/agency>
+- Node.js 20 or newer
+- Git
+- Access to the models configured for your Agency Copilot account
+
+Agency currently exposes personal custom agents and stdio MCP servers, not a plugin marketplace. Agency Guard packages those supported integration points into one installer.
 
 ## Install
 
-```powershell
-npm install
-npm run build
-node dist/src/index.js install
-node dist/src/index.js doctor
-```
-
-The installer writes only these user resources and preserves other MCP entries:
-
-- `~/.copilot/agents/cost-orchestrator.md`
-- `~/.copilot/mcp-config.json` entry `agency-orchestrator`
-- `~/.agency/orchestrator.yaml` when it does not already exist
-
-## Start
-
-The launcher reads the architect model and Copilot credit cap from the layered configuration:
+Run once:
 
 ```powershell
-node C:\Users\karanyadav\agency-orchestrator\dist\src\index.js launch --cwd C:\path\to\repo
+npx -y github:karan68/agency-copilot-guard#v0.2.0 install
 ```
 
-Or start Agency directly after installation:
+Then start it from any Git repository:
 
 ```powershell
-agency copilot --agent cost-orchestrator --model claude-opus-4.5 --max-ai-credits 30
+npx -y github:karan68/agency-copilot-guard#v0.2.0 start
 ```
 
-Configuration precedence is explicit path, repository `.agency/orchestrator.yaml`, user `~/.agency/orchestrator.yaml`, then built-in defaults. Every role controls its Copilot model, permission profile, timeout, and AI-credit cap. `orchestrator.example.yaml` contains all fields.
-
-Model values are open Agency Copilot slugs. You can configure a newer thinking model such as `gpt-5.6` or `claude-opus-4.8` without changing this project; Agency Copilot validates account availability when the session starts. The orchestrator never claims an untested slug is available and never silently substitutes it.
-
-## Presets
+For a shorter command, install the CLI globally:
 
 ```powershell
-node dist/src/index.js preset economy
-node dist/src/index.js preset balanced
-node dist/src/index.js preset assurance
-node dist/src/index.js preset critical
-node dist/src/index.js preset manual
+npm install -g github:karan68/agency-copilot-guard#v0.2.0
+agency-guard install
+agency-guard start
 ```
 
-- `economy`: minimum lanes; review only for elevated evidence.
-- `balanced`: one worker for small verified changes, conditional review, bounded repair.
-- `assurance`: exploration and review are mandatory.
-- `critical`: premium advice, competing isolated implementations, and review.
-- `manual`: preserves explicit user approval while applying risk-driven lane selection.
+The installer preserves unrelated MCP entries and creates:
 
-The deterministic classifier uses declared paths, interfaces, objective terms, file count, and verification availability. A user may override the resulting `tiny`, `routine`, `high`, or `critical` risk, and the override is recorded.
+- `~/.copilot/agents/agency-guard.md`
+- `~/.copilot/mcp-config.json` entry `agency-guard`
+- `~/.agency/guard.yaml`
 
-Repository operations such as `git status`, `git push`, builds, and tests use zero model calls: the user supplies exact `operations` commands, and the orchestrator executes only configured prefixes while blocking destructive arguments such as force push. One-file documentation, formatting, and rename work uses `mechanical`. Premium architect/advisor models are reserved for design and risk decisions. Failed verification can invoke the `repair` role up to `adaptive.maxRepairAttempts`; review is triggered by policy, missing/failing verification, or configured changed-file/line thresholds.
+The MCP entry uses Agency's verified `agency mcp npx --package ...` integration and is pinned to this release tag.
 
-## Workflow
+## Model Control
 
-1. `prepare_run` requires a clean Git repository and records the exact commit, specification, route, and approval hash. It invokes no model.
-2. The user reviews the route and supplies `APPROVE <run-id>`.
-3. `execute_run` creates detached Git worktrees and runs read-only exploration/advice, implementation, deterministic verification, and independent review.
-4. The user reads candidate summaries and exact patches.
-5. `apply_candidate` requires the approval phrase again and refuses stale HEADs, dirty repositories, failed checks, and failed or unparseable reviews.
-
-Approvals expire. Run execution and patch application use atomic locks. `cancel_run` requests cancellation at the next lane boundary; `resume_run` resets a failed run and issues a fresh expiring approval. Verification commands must start with an executable in `security.allowedVerificationExecutables` and have a configured timeout.
-
-Run records and candidate patches live under `~/.agency/orchestrator`, outside target repositories. Agency Copilot accounting records tokens, AIU, premium requests, and per-session AI-credit limits. The system never converts those units into invented dollars.
-
-## Benchmark Against Auto
-
-Create and edit a benchmark manifest:
+Show every phase and its configured model:
 
 ```powershell
-node dist/src/index.js benchmark-sample benchmark.yaml
-node dist/src/index.js benchmark benchmark.yaml benchmark-result.json
+agency-guard models
 ```
 
-For each task, the runner creates two detached worktrees from the same clean commit. The Auto lane uses `agency copilot --model auto`; the orchestrator lane uses the selected preset. Both receive the same objective, declared scope, constraints, acceptance commands, and per-session credit cap.
+List model IDs currently returned by Agency Copilot:
 
-Set `infrastructureRetries` to retry transient DNS, authentication-validation, connection, service, and rate-limit failures symmetrically. Exhausted transient failures are reported as `inconclusive`, not as model-quality failures. Lane order alternates by task to reduce time/order bias.
+```powershell
+agency-guard models available
+```
 
-Benchmark manifests accept code-change tasks only. Repository and remote operations such as `git push` are intentionally rejected from benchmarking because replaying side effects in two lanes would be unsafe and would not produce a meaningful comparison.
+Set any phase to a model ID or `auto`:
 
-The result records emitted AI credits, nano-AIU, premium requests, input/output/cache tokens, wall time, model-call count, first-attempt acceptance, escalations, retries, patch size, and acceptance output. `defectsAfterCompletion` is the number of failing `postCompletionChecks`; those checks are withheld from both implementation prompts. `humanInterventions` is zero because both benchmark lanes run non-interactively. Missing Agency metrics are omitted rather than estimated. The manifest supplies a finished specification, so the harness measures execution lanes and does not include the interactive architect session that originally wrote the specification; report that cost separately when evaluating total user workflow cost.
+```powershell
+agency-guard models set architect claude-opus-4.8
+agency-guard models set implement auto
+agency-guard models set repair auto
+agency-guard models set advisor gpt-5.6-sol
+agency-guard models set review claude-sonnet-4.6
+```
 
-Use `git diff HEAD --check` rather than `git diff --check` in post-completion checks. The former inspects both staged and unstaged candidate changes, keeping Auto and orchestrator scoring equivalent after three-way patch application.
+Reset one phase to the package default:
+
+```powershell
+agency-guard models reset review
+```
+
+Available phases are `architect`, `explore`, `mechanical`, `implement`, `repair`, `implementAlt`, `advisor`, and `review`. Model availability is checked before execution. Agency Guard does not silently substitute configured model IDs.
+
+Inspect the effective configuration or its path:
+
+```powershell
+agency-guard config
+agency-guard config path
+```
+
+## Assurance Presets
+
+```powershell
+agency-guard preset
+agency-guard preset guarded-auto
+agency-guard preset economy
+agency-guard preset assurance
+agency-guard preset critical
+```
+
+- `guarded-auto`: Auto implementation with deterministic guards and evidence-based escalation.
+- `economy`: minimum optional lanes.
+- `balanced`: conditional review and bounded repair.
+- `assurance`: mandatory exploration and review.
+- `critical`: premium advice, isolated competing implementations, and review.
+- `manual`: user-controlled models with risk-driven lane selection.
+
+## Approval Flow
+
+Agency Guard deliberately separates conversation from authorization.
+
+1. In Agency Copilot, ask Agency Guard to implement a change.
+2. It prepares a route and gives you a run ID without invoking a model.
+3. Review the route, then approve execution in your terminal:
+
+   ```powershell
+   agency-guard approve <run-id>
+   ```
+
+4. Return to Agency Copilot and confirm. It creates and verifies isolated candidate patches.
+5. Review the exact patch and choose a candidate.
+6. Approve that candidate in your terminal:
+
+   ```powershell
+   agency-guard approve-apply <run-id> <candidate-id>
+   ```
+
+Each approval is signed locally, action-specific, expires, and is consumed once. MCP tools cannot mint approvals. Applying without deterministic verification additionally requires `--allow-unverified` on the local approval command.
+
+## Usage Insights
+
+Show recent runs:
+
+```powershell
+agency-guard insights
+agency-guard insights <run-id>
+agency-guard insights --json
+```
+
+You can also ask Agency Guard in chat for insights. Reports include only metrics Agency emitted:
+
+- Requested and resolved models
+- Model-call count
+- Input, output, cache-read, cache-write, and reasoning tokens
+- nano-AIU and premium requests
+- Model duration, retries, and escalations
+- Verification results and changed files
+
+Missing metrics are reported as unavailable, never estimated or converted into invented currency.
+
+## Safety Model
+
+- Workers modify detached Git worktrees, not the target branch.
+- Declared-file scope is re-enforced after implementation and every repair attempt.
+- Out-of-scope files are reverted before verification and patch capture.
+- Verification commands are parsed and spawned directly without a command shell.
+- The user owns executable and operation allowlists; repository config cannot broaden them.
+- Default repository operations are read-only: `git status`, `git log`, and `git diff`.
+- Patch application refuses stale commits and dirty target repositories.
+
+Worktrees are not an operating-system sandbox. Agency Copilot workers retain whatever filesystem and network access Agency itself grants. Use trusted repositories and verification commands. See [SECURITY.md](SECURITY.md).
+
+## Diagnostics And Removal
+
+```powershell
+agency-guard doctor
+agency-guard uninstall
+agency-guard uninstall --purge
+```
+
+Normal uninstall preserves configuration and run history. `--purge` removes them.
+
+## Benchmarking
+
+The repository includes a paired Auto-versus-Guard benchmark with immutable worktrees, alternating lane order, hidden checks, model attribution, retries, and signed checkpoint resume:
+
+```powershell
+agency-guard benchmark-sample benchmark.yaml
+agency-guard benchmark benchmark.yaml benchmark-result.json
+```
+
+The included QuixBugs result is evidence for the tested workload, not a universal cost or quality guarantee.
 
 ## Development
 
 ```powershell
-npm test
+npm ci
 npm run check
+npm test
 npm run build
+npm pack --dry-run
 ```
 
-VS Code can start the stdio server from `.vscode/mcp.json` for MCP debugging.
+Licensed under MIT.

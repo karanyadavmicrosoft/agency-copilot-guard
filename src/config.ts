@@ -20,7 +20,7 @@ const rolesShape = Object.fromEntries(ROLE_NAMES.map((name) => [name, roleSchema
 const configSchema = z.object({
   version: z.literal(1),
   mode: z.enum(["policy", "manual"]).default("policy"),
-  preset: z.enum(PRESET_NAMES).default("balanced"),
+  preset: z.enum(PRESET_NAMES).default("guarded-auto"),
   copilotMaxAiCredits: z.number().int().min(30).optional(),
   roles: z.object(rolesShape),
   verification: z.array(z.string().min(1)).default([]),
@@ -37,8 +37,7 @@ const configSchema = z.object({
       "npm", "npx", "pnpm", "yarn", "node", "git", "dotnet", "cargo", "go", "pytest", "python", "mvn", "gradle", "gradlew", "gradlew.bat",
     ]),
     allowedOperationPrefixes: z.array(z.string().min(1)).default([
-      "git status", "git push", "git pull --ff-only", "git fetch", "git branch", "git tag", "git log", "git diff",
-      "npm test", "npm run", "pnpm test", "pnpm run", "yarn test", "yarn run",
+      "git status", "git log", "git diff",
     ]),
     forbiddenOperationArguments: z.array(z.string().min(1)).default([
       "--force", "--force-with-lease", "--delete", "reset --hard", "clean -f", "branch -D",
@@ -49,13 +48,13 @@ const configSchema = z.object({
 export const DEFAULT_CONFIG: OrchestratorConfig = {
   version: 1,
   mode: "policy",
-  preset: "balanced",
+  preset: "guarded-auto",
   roles: {
     architect: { model: "claude-opus-4.8", permission: "read-only" },
     explore: { model: "gpt-5-mini", permission: "read-only", maxAiCredits: 30 },
-    mechanical: { model: "gpt-5-mini", permission: "workspace-write", maxAiCredits: 30 },
-    implement: { model: "gpt-5.3-codex", permission: "workspace-write", maxAiCredits: 30 },
-    repair: { model: "gpt-5.3-codex", permission: "workspace-write", maxAiCredits: 30 },
+    mechanical: { model: "auto", permission: "workspace-write", maxAiCredits: 30 },
+    implement: { model: "auto", permission: "workspace-write", maxAiCredits: 30 },
+    repair: { model: "auto", permission: "workspace-write", maxAiCredits: 30 },
     implementAlt: { model: "gemini-3.1-pro-preview", permission: "workspace-write", maxAiCredits: 30 },
     advisor: { model: "gpt-5.6-sol", permission: "read-only", maxAiCredits: 30 },
     review: { model: "claude-sonnet-4.6", permission: "read-only", maxAiCredits: 30 },
@@ -74,8 +73,7 @@ export const DEFAULT_CONFIG: OrchestratorConfig = {
       "npm", "npx", "pnpm", "yarn", "node", "git", "dotnet", "cargo", "go", "pytest", "python", "mvn", "gradle", "gradlew", "gradlew.bat",
     ],
     allowedOperationPrefixes: [
-      "git status", "git push", "git pull --ff-only", "git fetch", "git branch", "git tag", "git log", "git diff",
-      "npm test", "npm run", "pnpm test", "pnpm run", "yarn test", "yarn run",
+      "git status", "git log", "git diff",
     ],
     forbiddenOperationArguments: ["--force", "--force-with-lease", "--delete", "reset --hard", "clean -f", "branch -D"],
   },
@@ -90,7 +88,7 @@ async function readYaml(path: string): Promise<unknown | undefined> {
   }
 }
 
-function mergeConfig(base: OrchestratorConfig, overlay: unknown): OrchestratorConfig {
+function mergeConfig(base: OrchestratorConfig, overlay: unknown, includeSecurity: boolean): OrchestratorConfig {
   if (!overlay) return base;
   const value = overlay as Record<string, unknown>;
   const roleOverlay = (value.roles ?? {}) as Record<string, Partial<OrchestratorConfig["roles"]["architect"]>>;
@@ -102,16 +100,24 @@ function mergeConfig(base: OrchestratorConfig, overlay: unknown): OrchestratorCo
     ...value,
     roles,
     adaptive: { ...base.adaptive, ...((value.adaptive ?? {}) as object) },
-    security: { ...base.security, ...((value.security ?? {}) as object) },
+    security: includeSecurity ? { ...base.security, ...((value.security ?? {}) as object) } : base.security,
   });
 }
 
+export function agencyGuardUserHome(): string {
+  return process.env.AGENCY_GUARD_USER_HOME ?? homedir();
+}
+
+export function userConfigPath(): string {
+  return join(agencyGuardUserHome(), ".agency", "guard.yaml");
+}
+
 export async function loadConfig(cwd: string, explicitPath?: string): Promise<OrchestratorConfig> {
-  const userPath = join(homedir(), ".agency", "orchestrator.yaml");
+  const userPath = userConfigPath();
   const repoPath = join(cwd, ".agency", "orchestrator.yaml");
   let config = DEFAULT_CONFIG;
-  config = mergeConfig(config, await readYaml(userPath));
-  config = mergeConfig(config, await readYaml(repoPath));
-  if (explicitPath) config = mergeConfig(config, await readYaml(explicitPath));
+  config = mergeConfig(config, await readYaml(userPath), true);
+  config = mergeConfig(config, await readYaml(repoPath), false);
+  if (explicitPath) config = mergeConfig(config, await readYaml(explicitPath), false);
   return config;
 }

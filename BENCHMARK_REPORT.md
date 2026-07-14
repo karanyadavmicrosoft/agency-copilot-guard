@@ -99,11 +99,49 @@ For these five QuixBugs repairs with Auto and Balanced both resolving to `gpt-5.
 
 Therefore the claim that the current Balanced workflow is cheaper without quality loss is **not supported** by this benchmark. The correct engineering response is to retain the safety/isolation features, but further reduce prompt/context overhead and avoid claiming cost superiority until larger, diverse benchmarks show it.
 
+## Guarded Auto follow-up
+
+After the Balanced result, the routine implementation lane was changed from a pinned model to `auto`. Copilot Auto now owns model selection and its associated discount. The orchestrator adds detached-worktree isolation, declared-file scope projection, whitespace checks, deterministic verification, approval, cancellation, and audit outside the model call. Premium advisor and reviewer roles run only when risk or failure evidence requires them.
+
+The Auto baseline and Guarded Auto received the same compact implementation prompt. In all 15 paired trials, both lanes resolved to `gpt-5.3-codex`. Guarded Auto invoked exactly one model per trial and triggered no advisor, reviewer, repair, or other escalation.
+
+| Metric | Auto | Guarded Auto | Difference |
+|---|---:|---:|---:|
+| Accepted patches | 15/15 | 15/15 | tie |
+| Hidden defects after completion | 0 | 0 | tie |
+| nano-AIU | 58,838,346,000 | 67,524,943,500 | Guarded +14.76% |
+| Input tokens | 99,108 | 105,365 | Guarded +6.31% |
+| Output tokens | 24,779 | 29,371 | Guarded +18.53% |
+| Wall time | 855,180 ms | 886,952 ms | Guarded +3.72% |
+| Median task time | 48,536 ms | 61,209 ms | Guarded +12,673 ms |
+| Model calls | 15 | 15 | tie |
+| Infrastructure retries | 0 | 0 | tie |
+
+Guarded Auto used less nano-AIU in 5 of 15 trials and was faster in 6 of 15 trials. Every public test, hidden oracle, and `git diff HEAD --check` check passed. Both lanes changed only the declared algorithm files.
+
+Paired bootstrap 95% intervals for aggregate relative difference (Guarded Auto versus Auto, 100,000 samples with a fixed seed):
+
+- nano-AIU: **-3.22% to +33.45%**
+- input tokens: -23.11% to +42.88%
+- output tokens: **+1.19% to +36.75%**
+- wall time: -15.26% to +27.92%
+
+The nano-AIU, input-token, and wall-time intervals include zero. The sample therefore does not establish a reliable difference in those metrics. The output-token interval is above zero for this workload.
+
+Execution order remained a material source of variance despite alternation. When Auto ran first, Guarded Auto used 4.67% more nano-AIU; when Guarded Auto ran first, it used 27.30% more. This reinforces that the observed aggregate difference should not be interpreted as deterministic wrapper overhead.
+
+An earlier single-repetition smoke run showed Guarded Auto using 26.27% less nano-AIU. The repeated experiment did not reproduce that result, so the smoke result is invalid as evidence of savings.
+
+### Guarded Auto conclusion
+
+- Guarded Auto preserved functional quality in this sample: 15/15 accepted with zero hidden defects.
+- Its deterministic controls required no additional model calls on these routine tasks.
+- It did **not** demonstrate lower AI consumption: observed nano-AIU was 14.76% higher, with a confidence interval that still includes no difference.
+- It did **not** establish lower latency: observed wall time was 3.72% higher, also with a confidence interval that includes no difference.
+- The supported product claim is improved isolation, control, and auditability while retaining Auto routing, not lower model cost.
+
+Guarded Auto is therefore the stronger architecture for governance, but it has not beaten plain Auto on measured cost or speed. Any future cost claim requires a larger and more diverse preregistered benchmark, preferably with randomized lane order and workloads that exercise evidence-based escalation.
+
 ## Artifacts
 
-- Repeated raw result: `C:\Users\karanyadav\quixbugs-auto-vs-orchestrator-result-3x.json`
-- Independent 30-patch audit: `C:\Users\karanyadav\quixbugs-patch-audit.json`
-- Benchmark manifest: `C:\Users\karanyadav\quixbugs-auto-vs-orchestrator.yaml`
-- Sanitized benchmark: `C:\Users\karanyadav\QuixBugs-sanitized`
-- Hidden oracles: `C:\Users\karanyadav\QuixBugs-hidden-oracles`
-- Earlier resilient result: `C:\Users\karanyadav\quixbugs-auto-vs-orchestrator-result-resilient.json`
+The raw benchmark results, sanitized QuixBugs checkout, and external hidden-oracle corpus were retained in the evaluation environment but are not bundled in the installable package. The harness and example manifest remain in this repository so new evaluations can be run against repositories and checks controlled by the evaluator.

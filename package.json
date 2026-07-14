@@ -1,30 +1,59 @@
 {
-  "name": "agency-orchestrator",
-  "version": "0.1.0",
-  "private": true,
+  "name": "agency-copilot-guard",
+  "version": "0.2.0",
+  "description": "User-controlled model routing, deterministic verification, local approvals, and usage insights for Agency Copilot.",
   "type": "module",
   "bin": {
-    "agency-orchestrator": "dist/src/index.js"
+    "agency-guard": "dist/src/index.js"
   },
+  "files": [
+    "dist/src/**",
+    "README.md",
+    "BENCHMARK_REPORT.md",
+    "LICENSE",
+    "SECURITY.md",
+    "orchestrator.example.yaml"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "start": "node dist/src/index.js"
+    "start": "node dist/src/index.js",
+    "prepare": "npm run build",
+    "prepack": "npm run check && npm test && npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
     "cross-spawn": "7.0.6",
+    "string-argv": "0.3.2",
     "yaml": "2.9.0",
     "zod": "4.4.3"
   },
   "devDependencies": {
-    "@types/node": "24.0.13",
     "@types/cross-spawn": "6.0.6",
+    "@types/node": "24.0.13",
     "typescript": "5.8.3",
     "vitest": "4.1.0"
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "license": "MIT",
+  "author": "Karan Yadav",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/karan68/agency-copilot-guard.git"
+  },
+  "homepage": "https://github.com/karan68/agency-copilot-guard#readme",
+  "bugs": {
+    "url": "https://github.com/karan68/agency-copilot-guard/issues"
+  },
+  "keywords": [
+    "agency",
+    "github-copilot",
+    "mcp",
+    "ai-agents",
+    "code-review",
+    "model-routing"
+  ]
 }

@@ -4,9 +4,10 @@ import { runWorker } from "./adapters.js";
 import { discoverAvailableModels, validateRouteModels } from "./capabilities.js";
 import { classifyTask } from "./classification.js";
 import { loadConfig } from "./config.js";
-import { applyPatch, candidateWorktreePath, capturePatch, createWorktree, inspectRepository, removeWorktree } from "./git.js";
+import { applyPatch, candidateWorktreePath, capturePatch, createWorktree, enforcePatchGuards, inspectRepository, removeWorktree } from "./git.js";
 import { planRoute } from "./routing.js";
-import { acquireRunLock, approvalMatches, assertNotCancelled, createRunIdentity, isCancellationRequested, loadRun, runDirectory, saveRun, stateRoot } from "./state.js";
+import { renderImplementationPrompt } from "./prompts.js";
+import { acquireRunLock, assertNotCancelled, consumeRunApproval, createRunIdentity, isCancellationRequested, loadRun, runDirectory, saveRun, stateRoot } from "./state.js";
 import type { CandidateRecord, ReviewVerdict, Risk, RunRecord, TaskSpec, WorkerResult } from "./types.js";
 import { runVerification } from "./verification.js";
 
@@ -42,7 +43,8 @@ export async function prepareRun(input: {
   risk?: Risk;
   spec: TaskSpec;
   configPath?: string;
-}): Promise<{ record: RunRecord; approvalPhrase: string }> {
+  availableModels?: string[];
+}): Promise<{ record: RunRecord }> {
   const repository = await inspectRepository(input.repositoryPath);
   const config = await loadConfig(repository.root, input.configPath);
   const verification = input.spec.verification.length > 0 ? input.spec.verification : config.verification;
@@ -52,7 +54,7 @@ export async function prepareRun(input: {
     throw new Error("Operational tasks require exact operations commands; repository and remote side effects are never inferred from prose.");
   }
   const plan = planRoute(config, classification, spec.verification);
-  const availableModels = await discoverAvailableModels(repository.root);
+  const availableModels = input.availableModels ?? await discoverAvailableModels(repository.root);
   validateRouteModels(config, plan, availableModels);
   const identity = createRunIdentity();
   const now = new Date().toISOString();
@@ -68,14 +70,12 @@ export async function prepareRun(input: {
     spec,
     config,
     plan,
-    approvalHash: identity.approvalHash,
     candidates: [],
     escalationCount: 0,
     retryCount: 0,
-    approvalExpiresAt: new Date(Date.now() + config.adaptive.approvalTtlMinutes * 60_000).toISOString(),
   };
   await saveRun(record);
-  return { record, approvalPhrase: identity.approvalPhrase };
+  return { record };
 }
 
 async function runReadOnlyRole(record: RunRecord, roleName: "explore" | "advisor", context = ""): Promise<WorkerResult> {
@@ -106,7 +106,23 @@ function needsReview(record: RunRecord, metrics: CandidateRecord["patchMetrics"]
   return { required: record.plan.reviewPolicy === "always" || (record.plan.reviewPolicy === "conditional" && reasons.length > 0), reasons };
 }
 
-async function repairCandidate(record: RunRecord, worktree: string, verification: CandidateRecord["verification"], candidateDirectory: string): Promise<WorkerResult[]> {
+function mergeGuardReports(reports: CandidateRecord["guards"][]): CandidateRecord["guards"] {
+  const unique = (values: string[]) => [...new Set(values)].sort();
+  return {
+    revertedOutOfScopeFiles: unique(reports.flatMap((report) => report.revertedOutOfScopeFiles)),
+    hygieneIssuesBefore: unique(reports.flatMap((report) => report.hygieneIssuesBefore)),
+    hygieneFixedFiles: unique(reports.flatMap((report) => report.hygieneFixedFiles)),
+    hygieneIssuesAfter: unique(reports.flatMap((report) => report.hygieneIssuesAfter)),
+  };
+}
+
+async function repairCandidate(
+  record: RunRecord,
+  worktree: string,
+  verification: CandidateRecord["verification"],
+  candidateDirectory: string,
+  guardReports: CandidateRecord["guards"][],
+): Promise<WorkerResult[]> {
   const workers: WorkerResult[] = [];
   for (let attempt = 1; attempt <= record.plan.maxRepairAttempts && verification.some((item) => !item.passed); attempt += 1) {
     await assertNotCancelled(record.id);
@@ -120,6 +136,7 @@ async function repairCandidate(record: RunRecord, worktree: string, verification
     ].join("\n\n");
     const worker = await runWorker(record.config.roles.repair, prompt, worktree, join(candidateDirectory, `repair-${attempt}`), () => isCancellationRequested(record.id));
     workers.push(worker);
+    guardReports.push(await enforcePatchGuards(worktree, record.spec.files));
     if (worker.status !== "complete") break;
     verification.splice(0, verification.length, ...(await runVerification(record.spec.verification, worktree, verificationOptions(record))));
   }
@@ -132,18 +149,15 @@ async function runCandidate(record: RunRecord, roleName: "mechanical" | "impleme
   await mkdir(candidateDirectory, { recursive: true });
   try {
     const context = [record.evidence?.output, record.advice?.output].filter(Boolean).join("\n\n");
-    const prompt = [
-      "Implement the specification completely in this isolated Git worktree.",
-      "Do not commit. Do not modify paths outside this worktree. Run verification if tools permit, but the orchestrator will rerun it independently.",
-      renderSpec(record.spec),
-      `CONTEXT\n${bounded(context)}`,
-    ].join("\n\n");
+    const prompt = context ? `${renderImplementationPrompt(record.spec)}\nContext: ${bounded(context, 8_000)}` : renderImplementationPrompt(record.spec);
     const worker = await runWorker(record.config.roles[roleName], prompt, worktree, join(candidateDirectory, "worker"), () => isCancellationRequested(record.id));
     if (worker.status !== "complete") {
       throw new Error(`${candidateId} worker ${worker.status} using model '${worker.model}': ${worker.stderr || worker.output || `exit code ${worker.exitCode}`}`);
     }
+    const guardReports = [await enforcePatchGuards(worktree, record.spec.files)];
     const verification = worker.status === "complete" ? await runVerification(record.spec.verification, worktree, verificationOptions(record)) : [];
-    const repairWorkers = worker.status === "complete" ? await repairCandidate(record, worktree, verification, candidateDirectory) : [];
+    const repairWorkers = worker.status === "complete" ? await repairCandidate(record, worktree, verification, candidateDirectory, guardReports) : [];
+    const guards = mergeGuardReports(guardReports);
     const patchPath = join(candidateDirectory, "candidate.patch");
     const captured = await capturePatch(worktree, patchPath);
     if (!captured.patch.trim()) throw new Error(`${candidateId} produced no changes.`);
@@ -177,6 +191,7 @@ async function runCandidate(record: RunRecord, roleName: "mechanical" | "impleme
       reviewRequired: reviewDecision.required,
       escalationReasons: reviewDecision.reasons,
       repairWorkers,
+      guards,
       reviewWorker,
       review,
     };
@@ -185,12 +200,12 @@ async function runCandidate(record: RunRecord, roleName: "mechanical" | "impleme
   }
 }
 
-export async function executeRun(id: string, approvalPhrase: string): Promise<RunRecord> {
+export async function executeRun(id: string): Promise<RunRecord> {
   const record = await loadRun(id);
   if (record.status !== "prepared") throw new Error(`Run ${id} is ${record.status}, not prepared.`);
-  if (!approvalMatches(record, approvalPhrase)) throw new Error("Approval phrase does not match this run.");
   const releaseLock = await acquireRunLock(id, record.config.adaptive.lockStaleMinutes);
   try {
+    await consumeRunApproval(id, "execute");
     const currentRepository = await inspectRepository(record.repository.root);
     if (currentRepository.head !== record.repository.head) throw new Error("Repository HEAD changed since preparation; prepare a new run.");
     record.status = "executing";
@@ -252,17 +267,19 @@ export async function executeRun(id: string, approvalPhrase: string): Promise<Ru
   }
 }
 
-export async function applyCandidate(id: string, candidateId: string, approvalPhrase: string, allowUnverified = false): Promise<RunRecord> {
+export async function applyCandidate(id: string, candidateId: string): Promise<RunRecord> {
   const record = await loadRun(id);
   if (record.status !== "completed") throw new Error(`Run ${id} is ${record.status}, not completed.`);
-  if (!approvalMatches(record, approvalPhrase)) throw new Error("Approval phrase does not match this run.");
   const releaseLock = await acquireRunLock(id, record.config.adaptive.lockStaleMinutes);
   try {
+    const approval = await consumeRunApproval(id, "apply", candidateId);
     const candidate = record.candidates.find((item) => item.id === candidateId);
     if (!candidate) throw new Error(`Candidate ${candidateId} does not exist.`);
     if (candidate.worker.status !== "complete") throw new Error("Candidate worker did not complete successfully.");
     if (candidate.reviewRequired && (!candidate.review || candidate.review.verdict !== "pass")) throw new Error("Candidate did not receive a parseable passing independent review.");
-    if (!allowUnverified && candidate.verification.length === 0) throw new Error("No deterministic verification was configured. Set allowUnverified only after explicit user review.");
+    if (!approval.allowUnverified && candidate.verification.length === 0) {
+      throw new Error("No deterministic verification was configured. Re-approve from the local CLI with --allow-unverified only after reviewing the patch.");
+    }
     if (candidate.verification.some((result) => !result.passed)) throw new Error("Candidate has failing deterministic verification.");
     await applyPatch(record.repository, candidate.patchPath);
     record.status = "applied";

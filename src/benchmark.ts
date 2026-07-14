@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
@@ -9,6 +10,8 @@ import { loadConfig } from "./config.js";
 import { capturePatch, createWorktree, inspectRepository, removeWorktree } from "./git.js";
 import { executeRun, prepareRun } from "./orchestrator.js";
 import { planRoute } from "./routing.js";
+import { renderImplementationPrompt } from "./prompts.js";
+import { grantRunApproval } from "./state.js";
 import type { TaskSpec, VerificationResult, WorkerUsage } from "./types.js";
 import { runVerification } from "./verification.js";
 
@@ -63,6 +66,7 @@ interface LaneMetrics {
 export interface BenchmarkResult {
   version: 1;
   createdAt: string;
+  benchmarkSignature: string;
   repository: { root: string; head: string; branch: string };
   maxAiCreditsPerSession: number;
   tasks: Array<{ name: string; auto: LaneMetrics; orchestrator: LaneMetrics }>;
@@ -85,22 +89,44 @@ function failedCount(results: VerificationResult[]): number {
   return results.filter((result) => !result.passed).length;
 }
 
-function renderTask(spec: TaskSpec): string {
-  return [
-    "Implement this task completely in the current isolated Git worktree. Do not commit.",
-    `OBJECTIVE\n${spec.objective}`,
-    `FILES\n${spec.files.map((item) => `- ${item}`).join("\n") || "- Determine from the objective"}`,
-    `INTERFACES\n${spec.interfaces.map((item) => `- ${item}`).join("\n") || "- None"}`,
-    `CONSTRAINTS\n${spec.constraints.map((item) => `- ${item}`).join("\n") || "- Preserve unrelated behavior"}`,
-    `ACCEPTANCE\n${spec.verification.map((item) => `- ${item}`).join("\n")}`,
-  ].join("\n\n");
-}
-
 export async function loadBenchmarkManifest(path: string): Promise<BenchmarkManifest> {
   return manifestSchema.parse(parse(await readFile(resolve(path), "utf8")));
 }
 
+async function loadBenchmarkCheckpoint(
+  outputPath: string,
+  repository: BenchmarkResult["repository"],
+  maxAiCreditsPerSession: number,
+  scheduledNames: string[],
+  benchmarkSignature: string,
+): Promise<BenchmarkResult | undefined> {
+  let checkpoint: BenchmarkResult;
+  try {
+    checkpoint = JSON.parse(await readFile(outputPath, "utf8")) as BenchmarkResult;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`Cannot resume benchmark from ${outputPath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (checkpoint.version !== 1 || !Array.isArray(checkpoint.tasks) || !Array.isArray(checkpoint.notes)) {
+    throw new Error(`Cannot resume benchmark from ${outputPath}: invalid checkpoint shape.`);
+  }
+  if (checkpoint.repository?.root !== repository.root || checkpoint.repository?.head !== repository.head) {
+    throw new Error(`Cannot resume benchmark from ${outputPath}: repository identity does not match.`);
+  }
+  if (checkpoint.maxAiCreditsPerSession !== maxAiCreditsPerSession) {
+    throw new Error(`Cannot resume benchmark from ${outputPath}: AI-credit cap does not match.`);
+  }
+  if (checkpoint.benchmarkSignature !== benchmarkSignature) {
+    throw new Error(`Cannot resume benchmark from ${outputPath}: manifest or effective configuration does not match.`);
+  }
+  if (checkpoint.tasks.length > scheduledNames.length || checkpoint.tasks.some((task, index) => task.name !== scheduledNames[index])) {
+    throw new Error(`Cannot resume benchmark from ${outputPath}: completed tasks are not a prefix of this manifest.`);
+  }
+  return checkpoint;
+}
+
 export async function runBenchmark(manifest: BenchmarkManifest, outputPath: string): Promise<BenchmarkResult> {
+  outputPath = resolve(outputPath);
   const repository = await inspectRepository(resolve(manifest.repositoryPath));
   const config = await loadConfig(repository.root, manifest.configPath);
   const benchmarkRoot = join(dirname(resolve(outputPath)), `.benchmark-${Date.now()}`);
@@ -111,6 +137,7 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
     copilotMaxAiCredits: manifest.maxAiCreditsPerSession,
     roles: Object.fromEntries(Object.entries(config.roles).map(([name, role]) => [name, { ...role, maxAiCredits: manifest.maxAiCreditsPerSession }])),
   };
+  const benchmarkSignature = createHash("sha256").update(JSON.stringify({ repository, manifest, benchmarkConfig })).digest("hex");
   await writeFile(benchmarkConfigPath, stringify(benchmarkConfig), "utf8");
   const availableModels = await discoverAvailableModels(repository.root);
   for (const task of manifest.tasks) {
@@ -121,9 +148,15 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
     const classification = classifyTask(spec, task.risk);
     validateRouteModels(config, planRoute(config, classification, spec.verification), availableModels, false);
   }
-  const result: BenchmarkResult = {
+  const scheduledTasks = Array.from({ length: manifest.repetitions }, (_, repetition) =>
+    manifest.tasks.map((task) => ({ ...task, repetition: repetition + 1 }))).flat();
+  const scheduledNames = scheduledTasks.map((task) => `${task.name}#${task.repetition}`);
+  const result: BenchmarkResult = await loadBenchmarkCheckpoint(
+    outputPath, repository, manifest.maxAiCreditsPerSession, scheduledNames, benchmarkSignature,
+  ) ?? {
     version: 1,
     createdAt: new Date().toISOString(),
+    benchmarkSignature,
     repository,
     maxAiCreditsPerSession: manifest.maxAiCreditsPerSession,
     tasks: [],
@@ -138,9 +171,7 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
     ],
   };
 
-  const scheduledTasks = Array.from({ length: manifest.repetitions }, (_, repetition) =>
-    manifest.tasks.map((task) => ({ ...task, repetition: repetition + 1 }))).flat();
-  for (let index = 0; index < scheduledTasks.length; index += 1) {
+  for (let index = result.tasks.length; index < scheduledTasks.length; index += 1) {
     const task = scheduledTasks[index]!;
     const taskRoot = join(benchmarkRoot, `${String(index + 1).padStart(3, "0")}-${task.name.replace(/[^a-z0-9_-]+/gi, "-")}`);
     const autoWorktree = join(taskRoot, "auto");
@@ -168,7 +199,7 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
         for (let attempt = 0; attempt <= manifest.infrastructureRetries; attempt += 1) {
           const worker = await runWorker(
             { model: "auto", permission: "workspace-write", maxAiCredits: manifest.maxAiCreditsPerSession },
-            renderTask(spec), autoWorktree, join(taskRoot, `auto-logs-${attempt + 1}`),
+            renderImplementationPrompt(spec), autoWorktree, join(taskRoot, `auto-logs-${attempt + 1}`),
           );
           const error = worker.status === "complete" ? undefined : worker.stderr || worker.output;
           if (worker.status !== "complete" && isTransientInfrastructureFailure(error) && attempt < manifest.infrastructureRetries) {
@@ -197,8 +228,15 @@ export async function runBenchmark(manifest: BenchmarkManifest, outputPath: stri
         const started = Date.now();
         let infrastructureRetries = 0;
         for (let attempt = 0; attempt <= manifest.infrastructureRetries; attempt += 1) {
-          const prepared = await prepareRun({ repositoryPath: orchestratorWorktree, ...(task.risk ? { risk: task.risk } : {}), configPath: benchmarkConfigPath, spec });
-          const completed = await executeRun(prepared.record.id, prepared.approvalPhrase);
+          const prepared = await prepareRun({
+            repositoryPath: orchestratorWorktree,
+            ...(task.risk ? { risk: task.risk } : {}),
+            configPath: benchmarkConfigPath,
+            spec,
+            availableModels,
+          });
+          await grantRunApproval(prepared.record.id, "execute");
+          const completed = await executeRun(prepared.record.id);
           if (completed.status === "failed" && isTransientInfrastructureFailure(completed.error) && attempt < manifest.infrastructureRetries) {
             infrastructureRetries += 1;
             continue;

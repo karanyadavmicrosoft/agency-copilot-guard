@@ -2,7 +2,7 @@ export const ROLE_NAMES = ["architect", "explore", "mechanical", "implement", "r
 export type RoleName = (typeof ROLE_NAMES)[number];
 export type Engine = "copilot";
 export type Permission = "read-only" | "workspace-write";
-export const PRESET_NAMES = ["economy", "balanced", "assurance", "critical", "manual"] as const;
+export const PRESET_NAMES = ["economy", "guarded-auto", "balanced", "assurance", "critical", "manual"] as const;
 export type PresetName = (typeof PRESET_NAMES)[number];
 export type Risk = "tiny" | "routine" | "high" | "critical";
 export type TaskCategory = "operation" | "mechanical" | "implementation" | "architecture";
@@ -135,6 +135,7 @@ export interface CandidateRecord {
   reviewRequired: boolean;
   escalationReasons: string[];
   repairWorkers: WorkerResult[];
+  guards: GuardReport;
   reviewWorker?: WorkerResult | undefined;
   review?: ReviewVerdict | undefined;
 }
@@ -143,6 +144,14 @@ export interface PatchMetrics {
   filesChanged: number;
   linesAdded: number;
   linesDeleted: number;
+  changedFiles: string[];
+}
+
+export interface GuardReport {
+  revertedOutOfScopeFiles: string[];
+  hygieneIssuesBefore: string[];
+  hygieneFixedFiles: string[];
+  hygieneIssuesAfter: string[];
 }
 
 export interface RunRecord {
@@ -157,7 +166,6 @@ export interface RunRecord {
   spec: TaskSpec;
   config: OrchestratorConfig;
   plan: RoutePlan;
-  approvalHash: string;
   evidence?: WorkerResult | undefined;
   advice?: WorkerResult | undefined;
   operationResults?: VerificationResult[] | undefined;
@@ -165,7 +173,6 @@ export interface RunRecord {
   candidates: CandidateRecord[];
   escalationCount: number;
   retryCount: number;
-  approvalExpiresAt: string;
   cancelRequestedAt?: string | undefined;
   selectedCandidateId?: string | undefined;
   error?: string | undefined;

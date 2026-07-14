@@ -1,6 +1,6 @@
 {
   "servers": {
-    "agency-orchestrator": {
+    "agency-guard": {
       "type": "stdio",
       "command": "node",
       "args": ["${workspaceFolder}/dist/src/index.js"]

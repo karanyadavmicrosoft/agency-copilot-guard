@@ -3,8 +3,8 @@ import { runVerification } from "../src/verification.js";
 
 describe("runVerification", () => {
   it("stops after the first failing command", async () => {
-    const fail = process.platform === "win32" ? "exit /b 7" : "exit 7";
-    const shouldNotRun = process.platform === "win32" ? "exit /b 0" : "exit 0";
+    const fail = `"${process.execPath}" -e "process.exit(7)"`;
+    const shouldNotRun = `"${process.execPath}" -e "process.exit(0)"`;
     const results = await runVerification([fail, shouldNotRun], process.cwd(), { timeoutMs: 5_000 });
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ passed: false, exitCode: 7 });
@@ -18,11 +18,12 @@ describe("runVerification", () => {
     expect(results[0]?.stderr).toContain("not allowlisted");
   });
 
-  it("blocks compound shell commands even when the first executable is allowed", async () => {
-    const results = await runVerification(["npm test && unknown-tool"], process.cwd(), {
-      allowedExecutables: ["npm"],
+  it("does not interpret shell separators or command substitutions", async () => {
+    const command = `"${process.execPath}" -e "process.stdout.write(process.argv.slice(1).join(','))" "&" "$(unknown-tool)"`;
+    const results = await runVerification([command], process.cwd(), {
+      allowedExecutables: [process.platform === "win32" ? "node.exe" : "node"],
     });
-    expect(results[0]).toMatchObject({ passed: false, exitCode: null });
-    expect(results[0]?.stderr).toContain("Compound shell syntax");
+    expect(results[0]).toMatchObject({ passed: true, exitCode: 0 });
+    expect(results[0]?.stdout).toBe("&,$(unknown-tool)");
   });
 });

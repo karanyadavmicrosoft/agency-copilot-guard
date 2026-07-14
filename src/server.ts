@@ -6,6 +6,7 @@ import { loadConfig } from "./config.js";
 import { applyCandidate, executeRun, prepareRun, readCandidatePatch } from "./orchestrator.js";
 import { planRoute } from "./routing.js";
 import { loadRun, requestCancellation, resumeFailedRun } from "./state.js";
+import { readInsights } from "./insights.js";
 
 function text(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
@@ -21,7 +22,6 @@ function summarizeRun(record: Awaited<ReturnType<typeof loadRun>>) {
     repository: record.repository,
     plan: record.plan,
     error: record.error,
-    approvalExpiresAt: record.approvalExpiresAt,
     cancelRequestedAt: record.cancelRequestedAt,
     escalationCount: record.escalationCount,
     retryCount: record.retryCount,
@@ -37,6 +37,7 @@ function summarizeRun(record: Awaited<ReturnType<typeof loadRun>>) {
       reviewRequired: candidate.reviewRequired,
       escalationReasons: candidate.escalationReasons,
       repairs: candidate.repairWorkers.map((worker) => ({ status: worker.status, model: worker.model, usage: worker.usage })),
+      guards: candidate.guards,
       worker: { status: candidate.worker.status, engine: candidate.worker.engine, model: candidate.worker.model, output: candidate.worker.output, usage: candidate.worker.usage },
       verification: candidate.verification,
       review: candidate.review,
@@ -47,7 +48,7 @@ function summarizeRun(record: Awaited<ReturnType<typeof loadRun>>) {
 }
 
 export function createServer(cwd = process.cwd()): McpServer {
-  const server = new McpServer({ name: "agency-orchestrator", version: "0.1.0" });
+  const server = new McpServer({ name: "agency-guard", version: "0.2.0" });
 
   server.registerTool("capabilities", { description: "Discover installed orchestration engines without invoking a model." }, async () => text(await discoverCapabilities()));
 
@@ -102,8 +103,7 @@ export function createServer(cwd = process.cwd()): McpServer {
       });
       return text({
         run: summarizeRun(prepared.record),
-        approvalPhrase: prepared.approvalPhrase,
-        next: "Show this plan and phrase to the user. Call execute_run only after the user explicitly supplies the exact phrase.",
+        next: `Ask the user to run 'agency-guard approve ${prepared.record.id}' in their terminal. execute_run remains blocked until that local approval exists.`,
       });
     },
   );
@@ -111,10 +111,10 @@ export function createServer(cwd = process.cwd()): McpServer {
   server.registerTool(
     "execute_run",
     {
-      description: "Execute a prepared orchestration run. Requires the exact user-supplied approval phrase. Produces isolated candidate patches but does not apply them.",
-      inputSchema: { runId: z.string().uuid(), approvalPhrase: z.string().min(1) },
+      description: "Execute a prepared run only after the user grants one-time approval from the local agency-guard CLI. Produces isolated candidate patches but does not apply them.",
+      inputSchema: { runId: z.string().uuid() },
     },
-    async ({ runId, approvalPhrase }) => text(summarizeRun(await executeRun(runId, approvalPhrase))),
+    async ({ runId }) => text(summarizeRun(await executeRun(runId))),
   );
 
   server.registerTool(
@@ -131,11 +131,10 @@ export function createServer(cwd = process.cwd()): McpServer {
 
   server.registerTool(
     "resume_run",
-    { description: "Reset a failed run for another attempt and issue a fresh expiring approval phrase. No model is invoked.", inputSchema: { runId: z.string().uuid() } },
+    { description: "Reset a failed run for another attempt. A fresh terminal approval is required before execution; no model is invoked.", inputSchema: { runId: z.string().uuid() } },
     async ({ runId }) => {
-      const current = await loadRun(runId);
-      const resumed = await resumeFailedRun(runId, current.config.adaptive.approvalTtlMinutes);
-      return text({ run: summarizeRun(resumed.record), approvalPhrase: resumed.approvalPhrase });
+      const resumed = await resumeFailedRun(runId);
+      return text({ run: summarizeRun(resumed), next: `Ask the user to run 'agency-guard approve ${runId}' in their terminal.` });
     },
   );
 
@@ -148,15 +147,22 @@ export function createServer(cwd = process.cwd()): McpServer {
   server.registerTool(
     "apply_candidate",
     {
-      description: "Apply one reviewed candidate patch to the unchanged clean target repository. Requires the exact approval phrase again.",
+      description: "Apply one reviewed candidate patch only after the user grants candidate-specific approval from the local agency-guard CLI.",
       inputSchema: {
         runId: z.string().uuid(),
         candidateId: z.string().min(1),
-        approvalPhrase: z.string().min(1),
-        allowUnverified: z.boolean().default(false),
       },
     },
-    async ({ runId, candidateId, approvalPhrase, allowUnverified }) => text(summarizeRun(await applyCandidate(runId, candidateId, approvalPhrase, allowUnverified))),
+    async ({ runId, candidateId }) => text(summarizeRun(await applyCandidate(runId, candidateId))),
+  );
+
+  server.registerTool(
+    "insights",
+    {
+      description: "Report emitted model calls, requested and resolved models, input/output/cache/reasoning tokens, nano-AIU, premium requests, retries, verification, and changed files. Metrics not emitted by Agency are omitted.",
+      inputSchema: { runId: z.string().uuid().optional() },
+    },
+    async ({ runId }) => text(await readInsights(runId)),
   );
 
   return server;

@@ -15,10 +15,12 @@ export function planRoute(config: OrchestratorConfig, classification: TaskClassi
   const { risk, category } = classification;
   const preset = config.preset;
   const runExplore = preset === "assurance" || preset === "critical" || risk === "high" || risk === "critical";
-  const runAdvisor = preset === "critical" || risk === "critical" || (risk === "high" && preset !== "economy");
+  const runAdvisor = preset === "critical" || risk === "critical" || (risk === "high" && preset !== "economy" && preset !== "guarded-auto");
   const raceImplementations = preset === "critical" || risk === "critical";
   const reviewPolicy = preset === "economy"
     ? (risk === "high" || risk === "critical" ? "conditional" : "never")
+    : preset === "guarded-auto"
+      ? (risk === "high" || risk === "critical" ? "always" : "conditional")
     : preset === "assurance" || preset === "critical" || risk === "high" || risk === "critical"
       ? "always"
       : "conditional";

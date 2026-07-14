@@ -28,7 +28,7 @@ describe("MCP server", () => {
 
     const tools = await client.listTools();
     expect(tools.tools.map((tool) => tool.name)).toEqual([
-      "capabilities", "plan_route", "prepare_run", "execute_run", "inspect_run", "cancel_run", "resume_run", "get_candidate_patch", "apply_candidate",
+      "capabilities", "plan_route", "prepare_run", "execute_run", "inspect_run", "cancel_run", "resume_run", "get_candidate_patch", "apply_candidate", "insights",
     ]);
 
     const result = await client.callTool({
@@ -42,7 +42,7 @@ describe("MCP server", () => {
     expect(JSON.parse(firstContent.text).steps[0].role).toBe("mechanical");
   });
 
-  it("prepares a run and issues an approval phrase over MCP", async () => {
+  it("prepares a run without exposing execution authorization over MCP", async () => {
     process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS = "claude-opus-4.8,gpt-5-mini,gpt-5.3-codex,gemini-3.1-pro-preview,gpt-5.6-sol,claude-sonnet-4.6";
     const repository = await mkdtemp(join(tmpdir(), "agency-orchestrator-server-repo-"));
     const state = await mkdtemp(join(tmpdir(), "agency-orchestrator-server-state-"));
@@ -75,6 +75,7 @@ describe("MCP server", () => {
     const content = result.content as Array<{ type: string; text?: string }>;
     const parsed = JSON.parse(content[0]?.text ?? "null");
     expect(parsed.run.status).toBe("prepared");
-    expect(parsed.approvalPhrase).toBe(`APPROVE ${parsed.run.id}`);
+    expect(parsed.approvalPhrase).toBeUndefined();
+    expect(parsed.next).toContain(`agency-guard approve ${parsed.run.id}`);
   });
 });
