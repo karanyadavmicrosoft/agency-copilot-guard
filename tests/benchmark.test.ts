@@ -13,6 +13,7 @@ describe("benchmark", () => {
     process.env.PATH = originalPath;
     process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS = originalModels;
     delete process.env.AGENCY_ORCHESTRATOR_HOME;
+    delete process.env.AGENCY_GUARD_USER_HOME;
     await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
   });
 
@@ -24,6 +25,7 @@ describe("benchmark", () => {
     const output = join(state, "result.json");
     roots.push(repository, state, bin);
     process.env.AGENCY_ORCHESTRATOR_HOME = join(state, "orchestrator-state");
+    process.env.AGENCY_GUARD_USER_HOME = state;
     const fake = join(bin, "fake-agency.mjs");
     await writeFile(fake, `
 import { mkdirSync, writeFileSync } from "node:fs"; import { join } from "node:path";

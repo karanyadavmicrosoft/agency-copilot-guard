@@ -14,6 +14,7 @@ describe("MCP server", () => {
   afterEach(async () => {
     await Promise.all(closeables.splice(0).map((item) => item.close()));
     delete process.env.AGENCY_ORCHESTRATOR_HOME;
+    delete process.env.AGENCY_GUARD_USER_HOME;
     delete process.env.AGENCY_ORCHESTRATOR_AVAILABLE_MODELS;
     await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
   });
@@ -48,6 +49,7 @@ describe("MCP server", () => {
     const state = await mkdtemp(join(tmpdir(), "agency-orchestrator-server-state-"));
     roots.push(repository, state);
     process.env.AGENCY_ORCHESTRATOR_HOME = state;
+    process.env.AGENCY_GUARD_USER_HOME = state;
     await runProcess({ executable: "git", args: ["init", "-b", "main"], cwd: repository, timeoutMs: 10_000 });
     await runProcess({ executable: "git", args: ["config", "user.email", "test@example.invalid"], cwd: repository, timeoutMs: 10_000 });
     await runProcess({ executable: "git", args: ["config", "user.name", "Test"], cwd: repository, timeoutMs: 10_000 });
