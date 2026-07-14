@@ -41,11 +41,11 @@
   "author": "Karan Yadav",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/karan68/agency-copilot-guard.git"
+    "url": "git+https://github.com/karanyadavmicrosoft/agency-copilot-guard.git"
   },
-  "homepage": "https://github.com/karan68/agency-copilot-guard#readme",
+  "homepage": "https://github.com/karanyadavmicrosoft/agency-copilot-guard#readme",
   "bugs": {
-    "url": "https://github.com/karan68/agency-copilot-guard/issues"
+    "url": "https://github.com/karanyadavmicrosoft/agency-copilot-guard/issues"
   },
   "keywords": [
     "agency",

@@ -11,7 +11,7 @@ import { grantRunApproval, stateRoot } from "./state.js";
 import { readInsights } from "./insights.js";
 
 const PACKAGE_SPEC = process.env.AGENCY_GUARD_PACKAGE_SPEC
-  ?? "https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz";
+  ?? "https://github.com/karanyadavmicrosoft/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz";
 
 function userPaths() {
   const home = agencyGuardUserHome();

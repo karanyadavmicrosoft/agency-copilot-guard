@@ -18,7 +18,7 @@ Agency currently exposes personal custom agents and stdio MCP servers, not a plu
 Install and register Agency Guard:
 
 ```powershell
-npm install -g https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz
+npm install -g https://github.com/karanyadavmicrosoft/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz
 agency-guard install
 ```
 
@@ -31,9 +31,9 @@ agency-guard start
 If you do not want a global install, prefix every terminal command with the pinned npx package:
 
 ```powershell
-npx -y https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz install
-npx -y https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz start
-npx -y https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz approve <run-id>
+npx -y https://github.com/karanyadavmicrosoft/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz install
+npx -y https://github.com/karanyadavmicrosoft/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz start
+npx -y https://github.com/karanyadavmicrosoft/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz approve <run-id>
 ```
 
 The installer preserves unrelated MCP entries and creates:
