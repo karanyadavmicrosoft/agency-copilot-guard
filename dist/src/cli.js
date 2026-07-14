@@ -9,7 +9,8 @@ import { PRESET_NAMES, ROLE_NAMES } from "./types.js";
 import { parse, stringify } from "yaml";
 import { grantRunApproval, stateRoot } from "./state.js";
 import { readInsights } from "./insights.js";
-const PACKAGE_SPEC = process.env.AGENCY_GUARD_PACKAGE_SPEC ?? "github:karan68/agency-copilot-guard#v0.2.2";
+const PACKAGE_SPEC = process.env.AGENCY_GUARD_PACKAGE_SPEC
+    ?? "https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz";
 function userPaths() {
     const home = agencyGuardUserHome();
     return {

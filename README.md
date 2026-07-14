@@ -18,7 +18,7 @@ Agency currently exposes personal custom agents and stdio MCP servers, not a plu
 Install and register Agency Guard:
 
 ```powershell
-npm install -g github:karan68/agency-copilot-guard#v0.2.2
+npm install -g https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz
 agency-guard install
 ```
 
@@ -31,9 +31,9 @@ agency-guard start
 If you do not want a global install, prefix every terminal command with the pinned npx package:
 
 ```powershell
-npx -y github:karan68/agency-copilot-guard#v0.2.2 install
-npx -y github:karan68/agency-copilot-guard#v0.2.2 start
-npx -y github:karan68/agency-copilot-guard#v0.2.2 approve <run-id>
+npx -y https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz install
+npx -y https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz start
+npx -y https://github.com/karan68/agency-copilot-guard/releases/download/v0.2.3/agency-copilot-guard-0.2.3.tgz approve <run-id>
 ```
 
 The installer preserves unrelated MCP entries and creates:
@@ -42,7 +42,7 @@ The installer preserves unrelated MCP entries and creates:
 - `~/.copilot/mcp-config.json` entry `agency-guard`
 - `~/.agency/guard.yaml`
 
-The MCP entry uses Agency's verified `agency mcp npx --package ...` integration and is pinned to this release tag.
+The MCP entry uses Agency's verified `agency mcp npx --package ...` integration and is pinned to the immutable tarball attached to this release.
 
 ## Model Control
 

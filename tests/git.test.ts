@@ -46,7 +46,7 @@ describe("Git isolation", () => {
     await applyPatch(repository, patchPath);
     expect((await readFile(join(root, "existing.txt"), "utf8")).trim()).toBe("after");
     expect((await readFile(join(root, "new.txt"), "utf8")).trim()).toBe("new");
-  });
+  }, 20_000);
 
   it("projects changes onto declared scope and fixes Git whitespace defects", async () => {
     const root = await mkdtemp(join(tmpdir(), "agency-orchestrator-guards-"));

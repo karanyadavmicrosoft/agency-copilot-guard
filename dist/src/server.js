@@ -45,7 +45,7 @@ function summarizeRun(record) {
     };
 }
 export function createServer(cwd = process.cwd()) {
-    const server = new McpServer({ name: "agency-guard", version: "0.2.2" });
+    const server = new McpServer({ name: "agency-guard", version: "0.2.3" });
     server.registerTool("capabilities", { description: "Discover installed orchestration engines without invoking a model." }, async () => text(await discoverCapabilities()));
     server.registerTool("plan_route", {
         description: "Classify a task deterministically and resolve its adaptive model route without launching workers.",
