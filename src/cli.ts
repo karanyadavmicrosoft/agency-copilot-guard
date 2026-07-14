@@ -10,7 +10,7 @@ import { parse, stringify } from "yaml";
 import { grantRunApproval, stateRoot } from "./state.js";
 import { readInsights } from "./insights.js";
 
-const PACKAGE_SPEC = process.env.AGENCY_GUARD_PACKAGE_SPEC ?? "github:karan68/agency-copilot-guard#v0.2.0";
+const PACKAGE_SPEC = process.env.AGENCY_GUARD_PACKAGE_SPEC ?? "github:karan68/agency-copilot-guard#v0.2.1";
 
 function userPaths() {
   const home = agencyGuardUserHome();
