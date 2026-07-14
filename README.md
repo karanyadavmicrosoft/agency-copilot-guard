@@ -46,6 +46,8 @@ The MCP entry uses Agency's verified `agency mcp npx --package ...` integration 
 
 ## Model Control
 
+These commands run entirely in your terminal. They read and write `~/.agency/guard.yaml` directly, without invoking Agency Copilot, so changing models or presets costs no tokens and triggers no model reasoning.
+
 Show every phase and its configured model:
 
 ```powershell
